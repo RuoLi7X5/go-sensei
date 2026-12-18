@@ -74,6 +74,12 @@ export function initDb(path = 'data/go-sensei.db') {
       validated INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+    CREATE TABLE IF NOT EXISTS problem_sets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      name TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
     CREATE TABLE IF NOT EXISTS ratings (
       problem_id INTEGER NOT NULL,
       user_id INTEGER NOT NULL,
@@ -103,7 +109,7 @@ function migrate(d) {
   }
   // problems 表加用户归属与档位字段
   const pcols = new Set(d.prepare('PRAGMA table_info(problems)').all().map((c) => c.name));
-  const padd = { user_id: 'INTEGER', category: 'TEXT', sub: 'TEXT', rank: 'TEXT' };
+  const padd = { user_id: 'INTEGER', category: 'TEXT', sub: 'TEXT', rank: 'TEXT', set_id: 'INTEGER' };
   for (const [name, type] of Object.entries(padd)) {
     if (!pcols.has(name)) d.exec(`ALTER TABLE problems ADD COLUMN ${name} ${type}`);
   }
@@ -214,13 +220,16 @@ export function setGameStatus(gameId, status) {
 }
 
 export function addProblem(p) {
-  const r = getDb().prepare(`INSERT INTO problems (technique, name, mover, board_size, stones, solution, note, difficulty, validated, user_id, category, sub, rank)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(p.technique, p.name, p.mover, p.size, JSON.stringify(p.stones), JSON.stringify(p.solution), p.note || '', p.difficulty ?? null, p.validated ? 1 : 0, p.userId ?? null, p.category ?? null, p.sub ?? null, p.rank ?? null);
+  const r = getDb().prepare(`INSERT INTO problems (technique, name, mover, board_size, stones, solution, note, difficulty, validated, user_id, category, sub, rank, set_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(p.technique, p.name, p.mover, p.size, JSON.stringify(p.stones), JSON.stringify(p.solution), p.note || '', p.difficulty ?? null, p.validated ? 1 : 0, p.userId ?? null, p.category ?? null, p.sub ?? null, p.rank ?? null, p.setId ?? null);
   return Number(r.lastInsertRowid);
 }
-export function listProblems({ userId = null, limit = 200 } = {}) {
+export function listProblems({ userId = null, setId = undefined, limit = 200 } = {}) {
+  if (userId != null && setId != null) {
+    return getDb().prepare('SELECT * FROM problems WHERE user_id = ? AND set_id = ? ORDER BY id DESC LIMIT ?').all(userId, setId, limit);
+  }
   if (userId != null) {
-    return getDb().prepare('SELECT * FROM problems WHERE user_id = ? ORDER BY id DESC LIMIT ?').all(userId, limit);
+    return getDb().prepare('SELECT * FROM problems WHERE user_id = ? AND set_id IS NULL ORDER BY id DESC LIMIT ?').all(userId, limit);
   }
   return getDb().prepare('SELECT * FROM problems ORDER BY id DESC LIMIT ?').all(limit);
 }
@@ -230,12 +239,27 @@ export function rateProblem(problemId, userId, score) {
   getDb().prepare('UPDATE problems SET rating_sum = ?, rating_count = ? WHERE id = ?').run(r.s, r.n, problemId);
 }
 
-export function updateProblemMeta(id, userId, { rank, note } = {}) {
+export function updateProblemMeta(id, userId, { rank, note, name, mover, stones, solution, setId } = {}) {
   if (rank != null) {
     getDb().prepare('UPDATE problems SET rank = ? WHERE id = ? AND user_id = ?').run(rank, id, userId);
   }
   if (note != null) {
     getDb().prepare('UPDATE problems SET note = ? WHERE id = ? AND user_id = ?').run(note, id, userId);
+  }
+  if (name != null) {
+    getDb().prepare('UPDATE problems SET name = ? WHERE id = ? AND user_id = ?').run(name, id, userId);
+  }
+  if (mover != null) {
+    getDb().prepare('UPDATE problems SET mover = ? WHERE id = ? AND user_id = ?').run(mover, id, userId);
+  }
+  if (stones != null) {
+    getDb().prepare('UPDATE problems SET stones = ? WHERE id = ? AND user_id = ?').run(JSON.stringify(stones), id, userId);
+  }
+  if (solution != null) {
+    getDb().prepare('UPDATE problems SET solution = ? WHERE id = ? AND user_id = ?').run(JSON.stringify(solution), id, userId);
+  }
+  if (setId !== undefined) {
+    getDb().prepare('UPDATE problems SET set_id = ? WHERE id = ? AND user_id = ?').run(setId, id, userId);
   }
 }
 
@@ -262,5 +286,16 @@ export function userStats(userId) {
   const analyzed = db.prepare("SELECT COUNT(*) n FROM games WHERE user_id = ? AND status IN ('analyzed','partial')").get(userId).n;
   const problems = db.prepare('SELECT COUNT(*) n FROM problems WHERE user_id = ?').get(userId).n;
   const rated = db.prepare('SELECT COUNT(*) n FROM ratings WHERE user_id = ?').get(userId).n;
-  return { games, analyzed, problems, rated };
+  const sets = db.prepare('SELECT COUNT(*) n FROM problem_sets WHERE user_id = ?').get(userId).n;
+  return { games, analyzed, problems, rated, sets };
+}
+
+export function createSet(userId, name) {
+  const r = getDb().prepare('INSERT INTO problem_sets (user_id, name) VALUES (?, ?)').run(userId, name);
+  return Number(r.lastInsertRowid);
+}
+export function listSets(userId) {
+  return getDb().prepare(`
+    SELECT s.*, (SELECT COUNT(*) FROM problems p WHERE p.set_id = s.id AND p.user_id = s.user_id) AS cnt
+    FROM problem_sets s WHERE s.user_id = ? ORDER BY s.id`).all(userId);
 }

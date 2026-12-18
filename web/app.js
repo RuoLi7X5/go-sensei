@@ -1,3 +1,5 @@
+import { createBoard } from './board-ui.js';
+
 const $ = (id) => document.getElementById(id);
 let token = localStorage.getItem('gs_token') || '';
 let curGame = null, curMove = 0, totalMoves = 0;
@@ -7,6 +9,10 @@ let gamePage = 0, gameListCache = [];
 let categories = [], ranks = [], selectedSubs = [];
 let moveData = [];        // 逐手数据（含前10候选）
 let curGameMeta = null;
+let lastGenItems = [];
+let curSetId = null;
+let edMode = null, edBoard = null, edColor = 'B';
+let tryBoard = null, tryColor = 'B';
 
 async function api(path, opts = {}) {
   const headers = {};
@@ -25,7 +31,7 @@ document.querySelectorAll('#tabs button').forEach((b) => {
 function switchTab(name) {
   document.querySelectorAll('#tabs button').forEach((x) => x.classList.toggle('active', x.dataset.tab === name));
   document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x.id === 'tab-' + name));
-  if (name === 'problems') { refreshLibrary(); }
+  if (name === 'problems') { refreshLibrary(); loadSets(); }
   if (name === 'me') { refreshMe(); refreshZhizi(); refreshGrowth(); refreshRadar(); }
   if (name === 'analyze') refreshGames();
 }
@@ -83,6 +89,10 @@ async function refreshMe() {
       <div class="stat"><b>${s.analyzed}</b><span>已分析</span></div>
       <div class="stat"><b>${s.problems}</b><span>题目</span></div>
       <div class="stat"><b>${s.rated}</b><span>已评级</span></div>`;
+    try {
+      const sets = await api('/api/sets');
+      $('meSets').innerHTML = '<span class="muted">题库：默认 ' + sets.defaultCount + ' 题' + sets.sets.map((x) => ' ｜ ' + x.name + ' ' + x.cnt + ' 题').join('') + '</span>';
+    } catch (e) {}
   } catch (e) {}
 }
 $('themeSel').onchange = () => saveSettings();
@@ -232,6 +242,40 @@ $('btnFirst').onclick = () => { curMove = 0; showBoard(); };
 $('btnPrev').onclick = () => { curMove = Math.max(0, curMove - 1); showBoard(); };
 $('btnNext').onclick = () => { curMove = Math.min(totalMoves, curMove + 1); showBoard(); };
 $('btnLast').onclick = () => { curMove = totalMoves; showBoard(); };
+
+// ---------- 试下模式：点击盘面自由落子 ----------
+$('btnTry').onclick = async () => {
+  if (!curGame) return;
+  try {
+    const pos = await api(`/api/games/${curGame}/stones?move=${curMove}`);
+    tryColor = 'B';
+    $('boardImg').classList.add('hidden');
+    $('btnTry').classList.add('hidden');
+    $('tryBar').classList.remove('hidden');
+    const div = document.createElement('div');
+    div.id = 'tryBoardDiv';
+    $('boardWrap').appendChild(div);
+    tryBoard = createBoard(div, {
+      size: pos.size, stones: pos.stones, last: pos.last, theme: meBoard, crop: false,
+      onPlace: (x, y) => {
+        const existing = tryBoard.stonesList().find((s) => s.x === x && s.y === y);
+        if (existing) return;
+        tryBoard.place(x, y, tryColor);
+        tryColor = tryColor === 'B' ? 'W' : 'B';
+        $('tryHint').textContent = '轮到' + (tryColor === 'B' ? '黑方' : '白方');
+      },
+    });
+    $('tryHint').textContent = '轮到黑方';
+  } catch (e) { alert(e.message); }
+};
+$('btnEndTry').onclick = () => {
+  const d = $('tryBoardDiv');
+  if (d) d.remove();
+  tryBoard = null;
+  $('boardImg').classList.remove('hidden');
+  $('tryBar').classList.add('hidden');
+  $('btnTry').classList.remove('hidden');
+};
 
 function setAnalyzeBtn(running) {
   const b = $('btnAnalyze');
@@ -411,6 +455,7 @@ async function generate(save) {
         difficultyRank: $('rankSel').value || null,
         count: Number($('countSel').value),
         save,
+        setId: $('saveSetSel').value ? Number($('saveSetSel').value) : null,
       }),
     });
     showProblems(r.items);
@@ -421,17 +466,108 @@ $('btnGen').onclick = () => generate(false);
 $('btnGenSave').onclick = () => generate(true);
 
 function showProblems(items) {
-  $('problemGrid').innerHTML = items.map((p) => `
+  lastGenItems = items;
+  $('problemGrid').innerHTML = items.map((p, i) => `
     <div class="probitem">
       <img src="${p.problemSvg}" alt="${p.name}">
       <div class="muted">${p.name} · ${p.mover === 'B' ? '黑先' : '白先'} · ${p.rank} · 自检${p.selfcheck.ok ? '✅' : '❌'}</div>
       <details><summary>看答案</summary><div class="ans"><img src="${p.answerSvg}" alt="解答"></div></details>
+      <button onclick="editGenItem(${i})">🖊 编辑</button>
     </div>`).join('');
 }
+window.editGenItem = (i) => {
+  const it = lastGenItems[i];
+  if (!it || !it.stones) { alert('该题数据不可编辑（请刷新后重试）'); return; }
+  openEditor({ mode: 'new', item: it });
+};
+
+// ---------- 题目编辑器 ----------
+function openEditor(data) {
+  $('editorCard').classList.remove('hidden');
+  $('edName').value = data.name || '';
+  $('edMover').value = data.mover || 'B';
+  $('edRankSel').innerHTML = '<option value="">档位</option>' + ranks.map((r) => `<option value="${r}" ${r === data.rank ? 'selected' : ''}>${r}</option>`).join('');
+  $('edBoard').innerHTML = '';
+  edBoard = createBoard($('edBoard'), {
+    size: data.size || 19, stones: data.stones || [], theme: meBoard, crop: true,
+    onPlace: (x, y) => {
+      const existing = edBoard.stonesList().find((s) => s.x === x && s.y === y);
+      if (edColor === 'erase') { edBoard.place(x, y, null); return; }
+      if (existing) { if (existing.c !== edColor) edBoard.place(x, y, edColor); return; }
+      edBoard.place(x, y, edColor);
+    },
+  });
+  edMode = data.mode === 'edit' ? { type: 'edit', id: data.id } : { type: 'new' };
+  edColor = 'B';
+  markTool();
+  $('editorCard').scrollIntoView({ behavior: 'smooth' });
+}
+window.editLibItem = async (id) => {
+  try {
+    const d = await api(`/api/problems/${id}/data`);
+    openEditor({ mode: 'edit', id, ...d });
+  } catch (e) { alert(e.message); }
+};
+$('edB').onclick = () => { edColor = 'B'; markTool(); };
+$('edW').onclick = () => { edColor = 'W'; markTool(); };
+$('edErase').onclick = () => { edColor = 'erase'; markTool(); };
+function markTool() {
+  $('edB').classList.toggle('primary', edColor === 'B');
+  $('edW').classList.toggle('primary', edColor === 'W');
+  $('edErase').classList.toggle('primary', edColor === 'erase');
+}
+$('edCancel').onclick = () => { $('editorCard').classList.add('hidden'); };
+$('edSave').onclick = async () => {
+  try {
+    if (!token) { alert('请先登录'); return; }
+    const stones = edBoard.stonesList();
+    if (stones.length === 0) { alert('棋盘上没有棋子'); return; }
+    const body = {
+      name: $('edName').value || '自定义题目',
+      mover: $('edMover').value,
+      stones,
+      rank: $('edRankSel').value || null,
+    };
+    if (edMode.type === 'edit') {
+      await api(`/api/problems/${edMode.id}`, { method: 'PUT', body: JSON.stringify(body) });
+    } else {
+      await api('/api/problems', { method: 'POST', body: JSON.stringify({ ...body, setId: $('saveSetSel').value ? Number($('saveSetSel').value) : null, category: 'custom', sub: 'custom' }) });
+    }
+    $('editorCard').classList.add('hidden');
+    alert('已保存到题库');
+    refreshLibrary(); loadSets(); refreshMe();
+  } catch (e) { alert(e.message); }
+};
+
+// ---------- 多题库 ----------
+async function loadSets() {
+  if (!token) return;
+  try {
+    const r = await api('/api/sets');
+    const opts = '<option value="">默认题库（' + r.defaultCount + ' 题）</option>'
+      + r.sets.map((s) => `<option value="${s.id}">${s.name}（${s.cnt} 题）</option>`).join('');
+    $('setSel').innerHTML = opts;
+    $('saveSetSel').innerHTML = '<option value="">默认题库</option>' + r.sets.map((s) => `<option value="${s.id}">${s.name}</option>`).join('');
+    $('setSel').value = curSetId ?? '';
+  } catch (e) {}
+}
+$('setSel').onchange = () => { curSetId = $('setSel').value ? Number($('setSel').value) : null; refreshLibrary(); };
+$('btnNewSet').onclick = async () => {
+  try {
+    if (!token) { alert('请先登录'); return; }
+    const name = $('newSetName').value.trim();
+    if (!name) { alert('请输入题库名称'); return; }
+    await api('/api/sets', { method: 'POST', body: JSON.stringify({ name }) });
+    $('newSetName').value = '';
+    await loadSets();
+    alert('题库已创建');
+  } catch (e) { alert(e.message); }
+};
 
 async function refreshLibrary() {
   try {
-    const rows = await fetch('/api/problems/library' + (token ? '?auth=' + encodeURIComponent(token) : '')).then((r) => r.json()).catch(() => []);
+    const qs = (token ? '?auth=' + encodeURIComponent(token) : '?') + (curSetId ? (token ? '&' : '') + 'setId=' + curSetId : '');
+    const rows = await fetch('/api/problems/library' + qs).then((r) => r.json()).catch(() => []);
     const mine = rows.filter((p) => p.mine);
     $('libCount').textContent = mine.length ? `（${mine.length} 题）` : '';
     $('library').innerHTML = mine.length === 0
@@ -447,6 +583,7 @@ async function refreshLibrary() {
           <button onclick="rate(${p.id},1)">太难</button>
           <button onclick="rate(${p.id},3)">适中</button>
           <button onclick="rate(${p.id},5)">太易</button>
+          <button onclick="editLibItem(${p.id})">🖊 编辑</button>
           <a href="/api/problems/${p.id}.sgf" download>下载SGF</a>
           <button class="danger" onclick="delProblem(${p.id})">删除</button>
         </div>

@@ -43,15 +43,20 @@
             </select>
             <label><input type="checkbox" id="recheckSel" checked> 失误高精度复查</label>
             <button id="btnAnalyze" class="primary">开始分析</button>
+            <button id="btnTry">✏️ 试下</button>
           </div>
         </div>
-        <div class="boardwrap"><img id="boardImg" alt="棋盘" src=""></div>
+        <div class="boardwrap" id="boardWrap"><img id="boardImg" alt="棋盘" src=""></div>
         <div class="row center">
           <button id="btnFirst">⏮</button>
           <button id="btnPrev">◀</button>
           <span id="moveInfo" class="muted"></span>
           <button id="btnNext">▶</button>
           <button id="btnLast">⏭</button>
+        </div>
+        <div class="row center hidden" id="tryBar">
+          <span class="muted" id="tryHint">轮到黑方</span>
+          <button id="btnEndTry" class="danger">结束试下</button>
         </div>
         <div id="candPanel" class="card candpanel hidden">
           <b>当前盘面前 10 选推荐</b>
@@ -88,6 +93,7 @@
             <option value="6">6 题</option>
             <option value="10">10 题</option>
           </select>
+          <select id="saveSetSel"><option value="">保存到：默认题库</option></select>
           <button id="btnGen" class="primary">生成题目</button>
           <button id="btnGenSave">生成并保存</button>
         </div>
@@ -96,8 +102,32 @@
       </div>
       <div class="card">
         <h2>📚 我的题库 <span id="libCount" class="muted"></span></h2>
+        <div class="row">
+          <select id="setSel"></select>
+          <input id="newSetName" placeholder="新建题库名称">
+          <button id="btnNewSet">新建题库</button>
+        </div>
         <p class="muted">题库数据与你账号绑定。可直接改档位、评分、下载或删除。</p>
         <div id="library"></div>
+      </div>
+
+      <div class="card hidden" id="editorCard">
+        <h2>🖊 编辑题目</h2>
+        <div class="row">
+          <input id="edName" placeholder="题目名称">
+          <select id="edMover"><option value="B">黑先</option><option value="W">白先</option></select>
+          <select id="edRankSel"></select>
+        </div>
+        <div class="row" id="edToolbar">
+          <button id="edB" class="primary">黑子</button>
+          <button id="edW">白子</button>
+          <button id="edErase">擦除</button>
+        </div>
+        <div class="boardwrap" id="edBoard"></div>
+        <div class="row">
+          <button id="edSave" class="primary">保存到题库</button>
+          <button id="edCancel">取消</button>
+        </div>
       </div>
     </section>
 
@@ -118,8 +148,37 @@
       <div class="card hidden" id="profileCard">
         <h2>👤 <span id="meName"></span></h2>
         <div class="stats" id="meStats"></div>
-        <button id="btnLogout">退出登录</button>
+        <div class="row" id="meSets"></div>
       </div>
+
+      <details class="card hidden" id="settingsCard">
+        <summary>⚙️ 设置</summary>
+        <div class="row">
+          <label>外观</label>
+          <select id="themeSel">
+            <option value="light">明亮</option>
+            <option value="dark">暗色</option>
+          </select>
+          <label>棋盘</label>
+          <select id="boardStyleSel">
+            <option value="classic">经典木纹</option>
+            <option value="bamboo">竹色</option>
+            <option value="slate">石板蓝</option>
+          </select>
+          <label>棋子</label>
+          <select id="stoneStyleSel">
+            <option value="flat">平面</option>
+            <option value="convex">双凸</option>
+          </select>
+        </div>
+        <h3>修改密码</h3>
+        <div class="row">
+          <input id="oldPass" type="password" placeholder="原密码">
+          <input id="newPass" type="password" placeholder="新密码（≥6位）">
+          <button id="btnChangePass">修改</button>
+        </div>
+        <div class="row"><button id="btnLogout">退出登录</button></div>
+      </details>
 
       <div class="card" id="zhiziCard">
         <h2>🤖 智子围棋接入</h2>
@@ -174,6 +233,6 @@
       </div>
     </section>
   </main>
-  <script src="/app.js"></script>
+  <script type="module" src="/app.js"></script>
 </body>
 </html>

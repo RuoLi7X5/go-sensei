@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { initDb, getDb, createUser, getUser, verifyPassword, createSession, sessionUser,
   setZhiziToken, getZhiziState, addGame, getGame, listGames, saveMoves, saveReport, getReport,
   setGameStatus, addProblem, rateProblem, listProblems, updateProblemMeta, deleteProblem, saveRechecks,
-  updateUserSettings, changePassword, userStats } from './db.js';
+  updateUserSettings, changePassword, userStats, createSet, listSets } from './db.js';
 import { extractGame } from './sgf.js';
 import { sendCode, fastLogin, balance as zhiziBalance } from './zhizi/rest.js';
 import { analyzeGame, recheckMoves, BudgetExceeded } from './analysis/engine-runner.js';
@@ -364,6 +364,23 @@ app.get('/api/games/:id/board.svg', async (req, reply) => {
   return reply.type('image/svg+xml').send(svg);
 });
 
+// 指定手数的盘面（供试下/编辑用）
+app.get('/api/games/:id/stones', async (req) => {
+  const user = userFromReq(req);
+  if (!user) return fail(401, '请先登录');
+  const game = getGame(Number(req.params.id), user.id);
+  if (!game) return fail(404, '棋谱不存在');
+  const g = extractGame(game.sgf);
+  const n = Math.max(0, Math.min(g.moves.length, Number(req.query.move ?? g.moves.length)));
+  const stones = [...g.setupB.map((s) => ({ ...s, c: 'B' })), ...g.setupW.map((s) => ({ ...s, c: 'W' }))];
+  for (let i = 0; i < n; i++) {
+    const m = g.moves[i];
+    if (!m.pass) stones.push({ x: m.x, y: m.y, c: m.color });
+  }
+  const last = n > 0 && !g.moves[n - 1].pass ? { x: g.moves[n - 1].x, y: g.moves[n - 1].y } : null;
+  return { size: g.size, stones, last };
+});
+
 app.get('/api/growth.svg', async (req, reply) => {
   const user = userFromReq(req);
   if (!user) return fail(401, '请先登录');
@@ -468,7 +485,7 @@ app.get('/api/problems/categories', async () => CATEGORIES.map((c) => ({
 app.get('/api/problems/ranks', async () => RANKS);
 
 app.post('/api/problems/generate', async (req) => {
-  const { category = null, subs = null, difficultyRank = null, count = 3, save = false } = req.body || {};
+  const { category = null, subs = null, difficultyRank = null, count = 3, save = false, setId = null } = req.body || {};
   const n = Math.max(1, Math.min(20, Number(count)));
   const items = generateProblems({ category, subs: Array.isArray(subs) ? subs : null, difficultyRank, count: n });
   const saved = [];
@@ -477,13 +494,14 @@ app.post('/api/problems/generate', async (req) => {
     for (const it of items) {
       const sc = checkStones(it.stones, it.size);
       if (!sc.ok) continue;
-      saved.push(addProblem({ ...it, userId: user.id }));
+      saved.push(addProblem({ ...it, userId: user.id, setId: setId || null }));
     }
   }
   const slim = items.map((it) => ({
     templateId: it.templateId, technique: it.technique, category: it.category, sub: it.sub,
     name: it.name, mover: it.mover, size: it.size, problemSvg: it.problemSvg, answerSvg: it.answerSvg,
     note: it.note, selfcheck: it.selfcheck, difficulty: it.difficulty, rank: it.rank,
+    stones: it.stones, solution: it.solution,
     autoValidate: it.autoValidate,
   }));
   return { items: slim, saved };
@@ -499,10 +517,29 @@ app.post('/api/problems/:id/rate', async (req) => {
 // 修改题目档位/备注（题库绑定用户 id）
 app.put('/api/problems/:id', async (req) => {
   const user = requireUser(req);
-  const { rank, note } = req.body || {};
+  const { rank, note, name, mover, stones, solution, setId } = req.body || {};
   if (rank != null && !RANKS.includes(rank)) return fail(400, '档位无效（15k–6d）');
-  updateProblemMeta(Number(req.params.id), user.id, { rank, note });
+  if (stones != null) {
+    const sc = checkStones(stones, 19);
+    if (!sc.ok) return fail(400, '摆子异常：' + sc.why);
+  }
+  updateProblemMeta(Number(req.params.id), user.id, { rank, note, name, mover, stones, solution, setId });
   return { ok: true };
+});
+
+// 创建自定义题目（编辑后保存）
+app.post('/api/problems', async (req) => {
+  const user = requireUser(req);
+  const { name, mover, stones, solution, rank, note, setId, category, sub } = req.body || {};
+  if (!stones || !Array.isArray(stones) || stones.length === 0) return fail(400, '需要棋子数据');
+  const sc = checkStones(stones, 19);
+  if (!sc.ok) return fail(400, '摆子异常：' + sc.why);
+  const id = addProblem({
+    technique: category || 'custom', name: name || '自定义题目', mover: mover || 'B',
+    size: 19, stones, solution: solution || [], note: note || '', rank: rank || null,
+    userId: user.id, category: category || 'custom', sub: sub || 'custom', setId: setId || null,
+  });
+  return { id };
 });
 
 app.delete('/api/problems/:id', async (req) => {
@@ -514,12 +551,37 @@ app.delete('/api/problems/:id', async (req) => {
 
 app.get('/api/problems/library', async (req) => {
   const user = userFromReq(req);
-  const rows = listProblems({ userId: user ? user.id : null });
+  const setId = req.query.setId != null && req.query.setId !== '' ? Number(req.query.setId) : null;
+  const rows = listProblems({ userId: user ? user.id : null, setId: setId == null ? undefined : setId });
   return rows.map((p) => ({
     id: p.id, technique: p.technique, category: p.category, sub: p.sub, name: p.name, mover: p.mover,
     rating_sum: p.rating_sum, rating_count: p.rating_count, difficulty: p.difficulty,
     validated: p.validated, rank: p.rank, note: p.note, mine: p.user_id === (user ? user.id : null),
   }));
+});
+
+app.get('/api/problems/:id/data', async (req) => {
+  const p = getDb().prepare('SELECT * FROM problems WHERE id = ?').get(Number(req.params.id));
+  if (!p) return fail(404, '题目不存在');
+  return {
+    id: p.id, name: p.name, mover: p.mover, size: p.board_size, rank: p.rank, note: p.note,
+    category: p.category, sub: p.sub, setId: p.set_id,
+    stones: JSON.parse(p.stones), solution: JSON.parse(p.solution),
+  };
+});
+
+// 题库（多题库）
+app.get('/api/sets', async (req) => {
+  const user = requireUser(req);
+  return { sets: listSets(user.id), defaultCount: getDb().prepare('SELECT COUNT(*) n FROM problems WHERE user_id = ? AND set_id IS NULL').get(user.id).n };
+});
+
+app.post('/api/sets', async (req) => {
+  const user = requireUser(req);
+  const { name } = req.body || {};
+  if (!name || !String(name).trim()) return fail(400, '题库名称必填');
+  const id = createSet(user.id, String(name).trim().slice(0, 30));
+  return { id, name: String(name).trim() };
 });
 
 app.get('/api/problems/:id/svg', async (req, reply) => {
