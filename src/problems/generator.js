@@ -1,5 +1,5 @@
 // 题目生成：模板 → 19 路左下角映射 + 二面体变换 → 自动裁剪渲染题面/解答图
-import { TEMPLATES, rankForDifficulty, RANKS } from './templates.js';
+import { TEMPLATES, rankForDifficulty, RANKS, rankIndexOf } from './templates.js';
 import { verifyTemplate, checkStones } from './verify.js';
 import { renderSvg, svgDataUri } from '../board.js';
 import { DIFFICULTY_LABELS } from './kata-validate.js';
@@ -32,6 +32,12 @@ export function templateDifficulty(tpl) {
 }
 export function templateRank(tpl) {
   return tpl.rank || rankForDifficulty(templateDifficulty(tpl));
+}
+
+// 校验策略：低级题（15k–11k）规则自检即足够，无需 KataGo；10k 及以上建议校验
+export function needsValidation(rank) {
+  const i = rankIndexOf(rank);
+  return i >= rankIndexOf('10k');
 }
 
 export function generateProblems({
@@ -102,6 +108,7 @@ export function generateProblems({
       validated: false,
       difficulty: templateDifficulty(tpl),
       rank,
+      autoValidate: needsValidation(rank),
     });
   }
   return out;

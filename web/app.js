@@ -287,10 +287,9 @@ async function refreshCategories() {
 }
 function renderSubs() {
   const cat = categories.find((c) => c.id === $('catSel').value) || categories[0];
-  const hasTpl = (id) => ['double-atari', 'snapback', 'straight-three', 'bent-three', 't-four', 'connection'].includes(id);
   $('subBox').innerHTML = cat.children.map((s) => {
     const on = selectedSubs.includes(s.id) && !s.empty;
-    return `<span class="subchip ${on ? 'on' : ''} ${hasTpl(s.id) ? '' : 'empty'}" data-sub="${s.id}">${s.name}${hasTpl(s.id) ? '' : '（待扩充）'}</span>`;
+    return `<span class="subchip ${on ? 'on' : ''} ${s.count > 0 ? '' : 'empty'}" data-sub="${s.id}">${s.name}${s.count > 0 ? '' : '（待扩充）'}</span>`;
   }).join('');
   document.querySelectorAll('#subBox .subchip').forEach((c) => {
     c.onclick = () => {
@@ -351,12 +350,18 @@ async function refreshLibrary() {
           <button onclick="rate(${p.id},1)">太难</button>
           <button onclick="rate(${p.id},3)">适中</button>
           <button onclick="rate(${p.id},5)">太易</button>
-          <button onclick="validateProblem(${p.id})">智子校验</button>
           <a href="/api/problems/${p.id}.sgf" download>下载SGF</a>
           <button class="danger" onclick="delProblem(${p.id})">删除</button>
         </div>
       </div>`).join('');
   } catch (e) {}
+}
+function rankIdx(r) {
+  const list = [];
+  for (let k = 15; k >= 1; k--) list.push(k + 'k');
+  for (let d = 1; d <= 6; d++) list.push(d + 'd');
+  const i = list.indexOf(r);
+  return i < 0 ? 99 : i;
 }
 window.setRank = async (id, rank) => {
   if (!rank) return;
@@ -367,14 +372,6 @@ window.rate = async (id, score) => {
     if (!token) { alert('评级需要先登录'); return; }
     await api(`/api/problems/${id}/rate`, { method: 'POST', body: JSON.stringify({ score }) });
     alert('已记录评级'); refreshLibrary();
-  } catch (e) { alert(e.message); }
-};
-window.validateProblem = async (id) => {
-  try {
-    if (!token) { alert('需要先登录'); return; }
-    const r = await api('/api/problems/validate', { method: 'POST', body: JSON.stringify({ problemId: id }) });
-    if (r.ok) alert(`校验通过：难度 ${r.difficultyLabel}（目差 ${r.marginPts} 目）`);
-    else alert('未通过：' + r.reason);
   } catch (e) { alert(e.message); }
 };
 window.delProblem = async (id) => {

@@ -40,11 +40,37 @@ export function verifyTemplate(tpl) {
   const first = tpl.solution[0];
   const board = new MiniBoard(tpl.boardSize, tpl.stones);
   if (board.get(first.x, first.y) !== null) return { ok: false, why: '首点已有棋子' };
+
+  // 征吃类：逐步验证解法序列（黑每手后白被打吃、白被迫应、末手提子）
+  if (tpl.sub === 'ladder') {
+    let b = new MiniBoard(tpl.boardSize, tpl.stones);
+    for (let i = 0; i < tpl.solution.length; i++) {
+      const mv = tpl.solution[i];
+      const r = b.play(mv.c, mv.x, mv.y);
+      if (!r.ok) return { ok: false, why: `解法第 ${i + 1} 手非法` };
+      b = r.board;
+      if (i === tpl.solution.length - 1) {
+        if (r.captured.length === 0) return { ok: false, why: '末手未提子' };
+      } else if (mv.c === 'B') {
+        let atari = false;
+        for (const s of b.stones()) {
+          if (s.c === 'W' && b.liberties(s.x, s.y).length === 1) atari = true;
+        }
+        if (!atari) return { ok: false, why: `解法第 ${i + 1} 手后白未被征吃（打吃）` };
+      } else {
+        // 白手：应落在被打吃串的唯一气点（唯一性由黑手打吃保证）
+        const g = b.group(mv.x, mv.y);
+        if (g.length === 0) return { ok: false, why: `解法第 ${i + 1} 手落点无白棋` };
+      }
+    }
+    return { ok: true, why: '征吃序列验证通过' };
+  }
+
   const res = board.play(tpl.mover, first.x, first.y);
   if (!res.ok) return { ok: false, why: '首手非法（自杀）' };
   const opp = tpl.mover === 'B' ? 'W' : 'B';
 
-  if (tpl.technique === 'capture') {
+  if (tpl.technique === 'capture' || tpl.sub === 'endgame-simple') {
     if (res.captured.length > 0) return { ok: true, why: '首手提子' };
     let atari = false;
     for (const s of res.board.stones()) {

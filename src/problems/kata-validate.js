@@ -16,8 +16,12 @@ export const DIFFICULTY_LABELS = { 1: '入门', 2: '简单', 3: '中等', 4: '�
 // 要求：最优候选 == 期望首手，且与次优的目差 ≥ 0.5 目或胜率差 ≥ 3 个百分点（否则双解/多解，判不合格）
 // 说明：小局部题目 KataGo 胜率易饱和，目差是主口径
 export async function validateProblemWithEngine(engine, { size, komi = 6.5, stones, mover, solution }, { maxVisits = 300 } = {}) {
-  await engine.syncPosition({ size, komi, moves: [], setupB: stones.filter((s) => s.c === 'B'), setupW: stones.filter((s) => s.c === 'W') });
-  const expected = gtpVertex(solution[0].x, solution[0].y, size);
+  // 收缩到包围盒（外扩 1 格，最小 9 路）：让局部手筋成为小棋盘上的全局最优，
+  // 避免空盘 19 路上 KataGo 只搜占角、局部着法零展开的问题
+  const shrunk = shrinkPosition(stones, solution);
+  const S = shrunk.size;
+  await engine.syncPosition({ size: S, komi, moves: [], setupB: shrunk.stones.filter((s) => s.c === 'B'), setupW: shrunk.stones.filter((s) => s.c === 'W') });
+  const expected = gtpVertex(shrunk.solution[0].x, shrunk.solution[0].y, S);
 
   const candidates = new Map(); // move -> {info, order}
   const collect = (info) => {
@@ -33,7 +37,20 @@ export async function validateProblemWithEngine(engine, { size, komi = 6.5, ston
   } finally {
     remove();
   }
-  const sorted = [...candidates.values()].sort((a, b) => a.order - b.order);
+  // 死活/手筋题的校验口径：只在「局部候选」（与已有棋子距离 ≤2）内比较，
+  // 否则空盘 19 路上 KataGo 的全局最优会选占角等大局着法
+  const stoneSet = new Set(stones.map((s) => `${s.x},${s.y}`));
+  const local = [...candidates.values()].filter((c) => {
+  const [x, y] = gtpToXY(c.info.move, S);
+    if (x == null) return false;
+    for (let dx = -2; dx <= 2; dx++) {
+      for (let dy = -2; dy <= 2; dy++) {
+        if (stoneSet.has(`${x + dx},${y + dy}`)) return true;
+      }
+    }
+    return false;
+  });
+  const sorted = local.sort((a, b) => a.order - b.order);
   if (sorted.length === 0) return { ok: false, reason: '未收到候选着法' };
   const top = sorted[0];
   const second = sorted[1] || null;
@@ -57,6 +74,29 @@ export async function validateProblemWithEngine(engine, { size, komi = 6.5, ston
     bestMove: top.info.move,
     pv: (top.info.pv || []).slice(0, 8).join(' '),
   };
+}
+
+function shrinkPosition(stones, solution) {
+  const xs = stones.map((s) => s.x);
+  const ys = stones.map((s) => s.y);
+  const minX = Math.min(...xs) - 1;
+  const minY = Math.min(...ys) - 1;
+  const w = Math.max(...xs) - minX + 2;
+  const h = Math.max(...ys) - minY + 2;
+  const n = Math.max(9, w, h);
+  const map = (s) => ({ ...s, x: s.x - minX, y: s.y - minY });
+  return {
+    size: n,
+    stones: stones.map(map),
+    solution: solution.map(map),
+  };
+}
+
+const GTP_LETTERS = 'ABCDEFGHJKLMNOPQRST';
+export function gtpToXY(move, size) {
+  const m = /^([A-HJ-T])(\d+)$/.exec(String(move || ''));
+  if (!m) return [null, null];
+  return [GTP_LETTERS.indexOf(m[1]), size - Number(m[2])];
 }
 
 function num(v) {

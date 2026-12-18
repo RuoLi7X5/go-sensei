@@ -11,9 +11,9 @@ import { extractGame } from './sgf.js';
 import { sendCode, fastLogin, balance as zhiziBalance } from './zhizi/rest.js';
 import { analyzeGame, BudgetExceeded } from './analysis/engine-runner.js';
 import { buildReport } from './analysis/report.js';
-import { generateProblems } from './problems/generator.js';
+import { generateProblems, needsValidation } from './problems/generator.js';
 import { renderSvg } from './board.js';
-import { CATEGORIES, RANKS } from './problems/templates.js';
+import { CATEGORIES, RANKS, TEMPLATES } from './problems/templates.js';
 import { checkStones } from './problems/verify.js';
 import { looksLikeFoxUrl, foxUrlToSgf, fetchFoxGameList, fetchFoxSgf, parseFoxUrl } from './fox.js';
 import { growthSvg } from './analysis/growth.js';
@@ -394,7 +394,10 @@ app.get('/api/me/radar.svg', async (req, reply) => {
 });
 
 // ---------- 题目 ----------
-app.get('/api/problems/categories', async () => CATEGORIES);
+app.get('/api/problems/categories', async () => CATEGORIES.map((c) => ({
+  ...c,
+  children: c.children.map((s) => ({ ...s, count: TEMPLATES.filter((t) => t.sub === s.id).length })),
+})));
 app.get('/api/problems/ranks', async () => RANKS);
 
 app.post('/api/problems/generate', async (req) => {
@@ -414,6 +417,7 @@ app.post('/api/problems/generate', async (req) => {
     templateId: it.templateId, technique: it.technique, category: it.category, sub: it.sub,
     name: it.name, mover: it.mover, size: it.size, problemSvg: it.problemSvg, answerSvg: it.answerSvg,
     note: it.note, selfcheck: it.selfcheck, difficulty: it.difficulty, rank: it.rank,
+    autoValidate: it.autoValidate,
   }));
   return { items: slim, saved };
 });

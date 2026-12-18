@@ -6,6 +6,8 @@ import { radarSvg } from '../src/analysis/radar.js';
 import { generateProblems } from '../src/problems/generator.js';
 import { CATEGORIES, RANKS, rankForDifficulty, rankIndexOf } from '../src/problems/templates.js';
 import { parseInfo } from '../src/zhizi/engine.js';
+import { needsValidation } from '../src/problems/generator.js';
+import { gtpToXY } from '../src/problems/kata-validate.js';
 
 test('棋盘裁剪：只渲染棋子包围盒局部', () => {
   const full = renderSvg({ size: 19, stones: [{ x: 4, y: 4, c: 'B' }] });
@@ -83,4 +85,17 @@ test('parseInfo 处理负数与数组字段', () => {
   assert.equal(info.scoreMean, -1.2);
   assert.deepEqual(info.ownership, [0.1, 0.2]);
   assert.deepEqual(info.pv, ['Q16', 'D4']);
+});
+
+test('校验策略：低级题无需 KataGo，10k 及以上建议', () => {
+  assert.equal(needsValidation('15k'), false);
+  assert.equal(needsValidation('11k'), false);
+  assert.equal(needsValidation('10k'), true);
+  assert.equal(needsValidation('1d'), true);
+});
+
+test('GTP 坐标反向解析', () => {
+  assert.deepEqual(gtpToXY('C3', 19), [2, 16]);
+  assert.deepEqual(gtpToXY('A19', 19), [0, 0]);
+  assert.deepEqual(gtpToXY('bad', 19), [null, null]);
 });
