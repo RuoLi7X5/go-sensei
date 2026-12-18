@@ -7,7 +7,8 @@ let gamePage = 0, gameListCache = [];
 let categories = [], ranks = [], selectedSubs = [];
 
 async function api(path, opts = {}) {
-  const headers = { 'Content-Type': 'application/json' };
+  const headers = {};
+  if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
   if (token) headers.Authorization = `Bearer ${token}`;
   const res = await fetch(path, { ...opts, headers });
   const data = await res.json().catch(() => ({}));
