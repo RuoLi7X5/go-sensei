@@ -104,3 +104,52 @@ function round4(v) {
   if (v == null || !Number.isFinite(v)) return null;
   return Math.round(v * 10000) / 10000;
 }
+
+// 失误手高精度复查：重放到失误手前一局面，用高 visits 重算该手损失与最佳手
+export async function recheckMoves({
+  game,
+  userToken,
+  targetMoves,          // [{no, color, x, y, pass}]
+  gpuType = '1x',
+  maxVisits = 200,
+  timeoutMsPerMove = 30000,
+  signal = null,
+  onProgress = null,
+} = {}) {
+  const { token: socketToken, socketIOURL } = await fetchSocketToken(userToken, buildArgs({ gpuType }));
+  const engine = await new ZhiziEngine({ token: socketToken, socketIOURL }).connect();
+  const out = [];
+  try {
+    await engine.syncPosition({ size: game.size, komi: game.komi, moves: [], setupB: game.setupB || [], setupW: game.setupW || [] });
+    let idx = 0;
+    const sorted = [...targetMoves].sort((a, b) => a.no - b.no); // 必须按手数升序重放
+    for (const m of sorted) {
+      if (signal?.aborted) throw new Error('任务已取消');
+      while (idx < m.no - 1) {
+        const mv = game.moves[idx];
+        await engine.cmd(`play ${mv.color} ${mv.pass ? 'pass' : gtpVertex(mv.x, mv.y, game.size)}`);
+        idx++;
+      }
+      const mover = m.color;
+      const before = await analyzeOne(engine, mover, { maxVisits, timeoutMs: timeoutMsPerMove });
+      await engine.cmd(`play ${mover} ${m.pass ? 'pass' : gtpVertex(m.x, m.y, game.size)}`);
+      idx++;
+      const nextMover = mover === 'B' ? 'W' : 'B';
+      const after = await analyzeOne(engine, nextMover, { maxVisits, timeoutMs: timeoutMsPerMove });
+      const sbB = meanBlack(before, mover) ?? scoreBlack(before, mover);
+      const sbA = meanBlack(after, nextMover) ?? scoreBlack(after, nextMover);
+      const verifiedLoss = mover === 'B' ? round4(sbB - sbA) : round4(sbA - sbB);
+      out.push({
+        no: m.no,
+        verifiedLoss,
+        verifiedVisits: before.visits || 0,
+        bestVertex: before.move || '',
+        bestPv: (before.pv || []).slice(0, 8).join(' '),
+      });
+      if (onProgress) onProgress({ done: out.length, total: sorted.length });
+    }
+    return out;
+  } finally {
+    await engine.close();
+  }
+}

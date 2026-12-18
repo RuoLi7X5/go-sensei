@@ -236,7 +236,7 @@ $('btnAnalyze').onclick = async () => {
     return;
   }
   try {
-    const r = await api(`/api/games/${curGame}/analyze`, { method: 'POST', body: JSON.stringify({ maxVisits: Number($('visitsSel').value) }) });
+    const r = await api(`/api/games/${curGame}/analyze`, { method: 'POST', body: JSON.stringify({ maxVisits: Number($('visitsSel').value), recheck: $('recheckSel').checked }) });
     jobId = r.jobId;
     setAnalyzeBtn(true);
     $('jobInfo').textContent = '排队中…';
@@ -246,7 +246,8 @@ $('btnAnalyze').onclick = async () => {
 async function pollJob(id) {
   const j = await api(`/api/jobs/${id}`);
   if (j.status === 'stopping') { setAnalyzeBtn(true); }
-  $('jobInfo').textContent = `任务状态：${j.status === 'queued' ? '排队中' : j.status === 'done' ? '完成' : j.status === 'stopped' ? '已停止' : j.status === 'error' ? '出错' : '分析中'}（${j.progress.done}/${j.progress.total} 手）`
+  const phaseTxt = j.progress.phase === 'recheck' ? '（高精度复查失误手中）' : '（逐手分析中）';
+  $('jobInfo').textContent = `任务状态：${j.status === 'queued' ? '排队中' : j.status === 'done' ? '完成' : j.status === 'stopped' ? '已停止' : j.status === 'error' ? '出错' : '分析中'}${j.progress.phase === 'recheck' ? phaseTxt : '（' + j.progress.done + '/' + j.progress.total + ' 手）'}`
     + (j.error && j.status !== 'stopped' ? '｜' + j.error : '');
   if (j.status === 'done' || j.status === 'error' || j.status === 'stopped') {
     jobId = null;
@@ -261,9 +262,20 @@ async function pollJob(id) {
 function renderReport(rp, status) {
   const ph = Object.entries(rp.phases).map(([k, v]) =>
     `<div class="phase"><b>${v.name}</b><br>${v.moves} 手<br>均损 ${v.avgPointsLost ?? '—'} 目<br><span class="badge">${v.rank}</span></div>`).join('');
-  const ms = (rp.mistakes || []).map((m) =>
-    `<li>第 ${m.no} 手 ${m.color === 'B' ? '黑' : '白'} ${m.vertex}：损失 ${m.pointsLost} 目
-      <span class="muted">（${m.phase}，建议 ${m.best || '—'}${m.bestPv ? ' ' + m.bestPv : ''}）</span></li>`).join('');
+  const ms = (rp.mistakes || []).map((m) => {
+    let badge = '';
+    let lossText = `损失 ${m.pointsLost} 目`;
+    if (m.verified) {
+      if (m.verified.status === 'confirmed') {
+        badge = '<span class="badge" style="background:#3a7a3a">✅ 已复查确认</span>';
+      } else if (m.verified.status === 'corrected') {
+        badge = '<span class="badge" style="background:#8a6d1f">🔁 已修正</span>';
+        lossText = `损失 ${m.pointsLost} 目 → 复查实测 ${m.verified.loss} 目`;
+      }
+    }
+    return `<li>第 ${m.no} 手 ${m.color === 'B' ? '黑' : '白'} ${m.vertex}：${lossText} ${badge}
+      <span class="muted">（${m.phase}，建议 ${m.verified && m.verified.status !== 'confirmed' ? (m.verified.best || m.best) : (m.best || '—')}${m.verified && m.verified.pv ? ' ' + m.verified.pv : (m.bestPv ? ' ' + m.bestPv : '')}）</span></li>`;
+  }).join('');
   const sug = (rp.suggestions || []).map((s) => `<li><b>${s.title}</b>：${s.reason}</li>`).join('');
   $('reportBody').innerHTML = `
     ${status === 'partial' ? '<div class="report-note">⚠ 部分分析（任务被中止/预算到限），以下基于已完成手数。</div>' : ''}
@@ -273,6 +285,7 @@ function renderReport(rp, status) {
     <h3>黑方领先曲线</h3>
     <img src="/api/games/${curGame}/winrate.svg?auth=${encodeURIComponent(token)}" alt="领先曲线" style="width:100%;border-radius:8px">
     ${ms ? `<h3>明显失误 TOP${rp.mistakes.length}</h3><ul>${ms}</ul>` : '<p class="muted">未发现超过阈值的明显失误。</p>'}
+    ${rp.falsePositives ? `<p class="muted">⚠️ ${rp.falsePositives} 处低精度误报已自动排除（复查后未达失误阈值）。</p>` : ''}
     ${sug ? '<h3>针对性训练建议</h3><ul>' + sug + '</ul>' : ''}
     <p class="muted">风格：占角 ${JSON.stringify(rp.style['开局占角偏好'])} ｜ 脱先率 ${rp.style['脱先率'] != null ? Math.round(rp.style['脱先率'] * 100) + '%' : '—'} ｜ 失误集中在${rp.style['失误集中阶段']}</p>`;
 }

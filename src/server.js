@@ -5,11 +5,11 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { initDb, getDb, createUser, getUser, verifyPassword, createSession, sessionUser,
   setZhiziToken, getZhiziState, addGame, getGame, listGames, saveMoves, saveReport, getReport,
-  setGameStatus, addProblem, rateProblem, listProblems, updateProblemMeta, deleteProblem,
+  setGameStatus, addProblem, rateProblem, listProblems, updateProblemMeta, deleteProblem, saveRechecks,
   updateUserSettings, changePassword, userStats } from './db.js';
 import { extractGame } from './sgf.js';
 import { sendCode, fastLogin, balance as zhiziBalance } from './zhizi/rest.js';
-import { analyzeGame, BudgetExceeded } from './analysis/engine-runner.js';
+import { analyzeGame, recheckMoves, BudgetExceeded } from './analysis/engine-runner.js';
 import { buildReport } from './analysis/report.js';
 import { generateProblems, needsValidation } from './problems/generator.js';
 import { renderSvg } from './board.js';
@@ -63,7 +63,34 @@ async function drainQueue() {
       signal: job.signal.signal,
     });
     saveMoves(game.id, moves);
-    const report = buildReport({ ...g, id: game.id, black: g.black, white: g.white, result: g.result, size: g.size, komi: g.komi }, moves);
+    let report = buildReport({ ...g, id: game.id, black: g.black, white: g.white, result: g.result, size: g.size, komi: g.komi }, moves);
+    // 失误手高精度复查（默认开启；每盘最多 5 手 × 200 visits）
+    if (job.recheck !== false && report.mistakes.length > 0) {
+      const targets = report.mistakes.slice(0, 5).map((mk) => {
+        const m = moves.find((x) => x.no === mk.no);
+        return m ? { no: m.no, color: m.color, x: m.x, y: m.y, pass: m.pass } : null;
+      }).filter(Boolean);
+      if (targets.length > 0) {
+        job.progress = { done: 0, total: targets.length, phase: 'recheck' };
+        const rechecks = await recheckMoves({
+          game: g, userToken: zz.user_token, targetMoves: targets,
+          gpuType: job.gpuType, maxVisits: 200, signal: job.signal.signal,
+          onProgress: (p) => { job.progress = { ...p, phase: 'recheck' }; },
+        });
+        saveRechecks(game.id, rechecks);
+        const vm = new Map(rechecks.map((r) => [r.no, r]));
+        for (const m of moves) {
+          const v = vm.get(m.no);
+          if (v) {
+            m.verifiedLoss = v.verifiedLoss;
+            m.verifiedBest = v.bestVertex;
+            m.verifiedPv = v.bestPv;
+          }
+        }
+        report = buildReport({ ...g, id: game.id, black: g.black, white: g.white, result: g.result, size: g.size, komi: g.komi }, moves);
+        job.progress = { done: targets.length, total: targets.length, phase: 'recheck' };
+      }
+    }
     saveReport(game.id, report);
     setGameStatus(game.id, 'analyzed');
     job.status = 'done';
@@ -93,10 +120,10 @@ async function drainQueue() {
   }
 }
 
-function startJob({ token, gameId, maxVisits, maxMoves, timeoutMs, maxBudgetYuan, gpuType }) {
+function startJob({ token, gameId, maxVisits, maxMoves, timeoutMs, maxBudgetYuan, gpuType, recheck }) {
   const id = `${gameId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const job = {
-    id, token, gameId, maxVisits, maxMoves, timeoutMs, maxBudgetYuan, gpuType,
+    id, token, gameId, maxVisits, maxMoves, timeoutMs, maxBudgetYuan, gpuType, recheck,
     status: 'queued', progress: { done: 0, total: 0 }, report: null, error: null,
     signal: new AbortController(),
   };
@@ -276,7 +303,7 @@ app.post('/api/games/:id/analyze', async (req) => {
   const user = requireUser(req);
   const game = getGame(Number(req.params.id), user.id);
   if (!game) return fail(404, '棋谱不存在');
-  const { maxVisits = 50, maxMoves = null, timeoutMs = 15000, maxBudgetYuan = null, gpuType = '1x' } = req.body || {};
+  const { maxVisits = 50, maxMoves = null, timeoutMs = 15000, maxBudgetYuan = null, gpuType = '1x', recheck = true } = req.body || {};
   const auth = req.headers.authorization || '';
   const job = startJob({
     token: auth.startsWith('Bearer ') ? auth.slice(7) : null,
@@ -286,6 +313,7 @@ app.post('/api/games/:id/analyze', async (req) => {
     timeoutMs: Math.max(3000, Math.min(60000, Number(timeoutMs))),
     maxBudgetYuan: maxBudgetYuan ? Number(maxBudgetYuan) : null,
     gpuType,
+    recheck: recheck !== false,
   });
   return { jobId: job.id };
 });

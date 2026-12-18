@@ -40,3 +40,20 @@ test('报告构建', () => {
   assert.ok(rp.mistakes.length >= 1 && rp.mistakes.length <= 5);
   assert.equal(rp.mistakes[0].pointsLost, 3);
 });
+
+test('失误复查分类：确认/修正/误报', () => {
+  const mk = (no, loss, verified) => ({ no, color: 'B', x: 3, y: 3, vertex: 'D16', pointsLost: loss, winrateLoss: 0, bestVertex: 'Q4', pv: '', verifiedLoss: verified, verifiedBest: 'Q4', verifiedPv: '' });
+  const moves = [
+    mk(1, 3.0, 2.8),   // 差值 0.2 ≤ max(0.5, 1.8) → 确认
+    mk(2, 3.0, 6.5),   // 实测更大 → 修正
+    mk(3, 3.0, 0.4),   // 实测 < 阈值(1.8) → 误报
+  ];
+  for (let i = 4; i <= 200; i++) moves.push(mk(i, 0.2, null));
+  const rp = buildReport({ id: 1, black: '黑', white: '白', result: 'B+R', komi: 7.5, size: 19 }, moves);
+  assert.equal(rp.mistakes.length, 2);       // 误报被排除
+  assert.equal(rp.falsePositives, 1);
+  const m1 = rp.mistakes.find((m) => m.no === 1);
+  const m2 = rp.mistakes.find((m) => m.no === 2);
+  assert.equal(m1.verified.status, 'confirmed');
+  assert.equal(m2.verified.status, 'corrected');
+});

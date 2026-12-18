@@ -39,7 +39,16 @@ export function buildReport(game, analyzedMoves) {
       phase: PHASE_NAMES[m.phase] || '',
       best: m.bestVertex || '',
       bestPv: m.bestPv || '',
+      verified: m.verifiedLoss != null ? {
+        loss: round2(m.verifiedLoss),
+        best: m.verifiedBest || '',
+        pv: m.verifiedPv || '',
+        status: m.verifiedLoss < threshold ? 'false'
+          : (Math.abs(m.verifiedLoss - m.pointsLost) <= Math.max(0.5, threshold * 0.5) ? 'confirmed' : 'corrected'),
+      } : null,
     }));
+  const realMistakes = mistakes.filter((m) => !m.verified || m.verified.status !== 'false');
+  const falsePositives = mistakes.length - realMistakes.length;
 
   const style = styleMetrics(game, analyzedMoves, stats);
   const suggestions = trainingSuggestions(phases, overallAvg, style, stats);
@@ -61,7 +70,8 @@ export function buildReport(game, analyzedMoves) {
       desc: overallRank.desc || '',
     },
     phases,
-    mistakes,
+    mistakes: realMistakes,
+    falsePositives,
     style,
     suggestions,
     threshold,

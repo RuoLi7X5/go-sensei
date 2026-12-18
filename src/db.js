@@ -91,6 +91,9 @@ function migrate(d) {
     points_lost_lead: 'REAL',
     score_mean: 'REAL',
     best_pv: 'TEXT',
+    verified_loss: 'REAL',
+    verified_best: 'TEXT',
+    verified_pv: 'TEXT',
   };
   for (const [name, type] of Object.entries(add)) {
     if (!cols.has(name)) d.exec(`ALTER TABLE moves ADD COLUMN ${name} ${type}`);
@@ -189,6 +192,14 @@ export function saveMoves(gameId, moves) {
 }
 export function saveReport(gameId, report) {
   getDb().prepare('INSERT INTO reports (game_id, json, updated_at) VALUES (?, ?, datetime(\'now\')) ON CONFLICT(game_id) DO UPDATE SET json = excluded.json, updated_at = datetime(\'now\')').run(gameId, JSON.stringify(report));
+}
+
+// 高精度复查结果回写（verified_loss 等）
+export function saveRechecks(gameId, list) {
+  const up = getDb().prepare('UPDATE moves SET verified_loss = ?, verified_best = ?, verified_pv = ? WHERE game_id = ? AND move_no = ?');
+  for (const r of list) {
+    up.run(r.verifiedLoss ?? null, r.bestVertex || null, (r.bestPv || '').slice(0, 200) || null, gameId, r.no);
+  }
 }
 export function getReport(gameId) {
   const r = getDb().prepare('SELECT * FROM reports WHERE game_id = ?').get(gameId);
