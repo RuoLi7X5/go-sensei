@@ -87,6 +87,22 @@ export const TEMPLATES = [
     note: '黑 1 断吃：切断两块白棋联络的同时打吃下方白棋，白顾此失彼。',
   },
   {
+    id: 'connect-and-die',
+    technique: 'capture',
+    sub: 'connect-and-die',
+    name: '接不归',
+    baseDifficulty: 3,
+    mover: 'B',
+    boardSize: 9,
+    stones: [
+      { x: 5, y: 5, c: 'B' }, { x: 4, y: 4, c: 'B' },
+      { x: 2, y: 5, c: 'B' }, { x: 3, y: 6, c: 'B' }, { x: 2, y: 4, c: 'B' },
+      { x: 4, y: 5, c: 'W' }, { x: 3, y: 4, c: 'W' },
+    ],
+    solution: [{ x: 4, y: 6, c: 'B' }, { x: 3, y: 5, c: 'W' }, { x: 3, y: 3, c: 'B' }],
+    note: '黑 1 打吃，白 2 接（接不归），黑 3 提掉整块三子。',
+  },
+  {
     id: 'snapback',
     technique: 'capture',
     sub: 'snapback',
@@ -155,6 +171,23 @@ export const TEMPLATES = [
     note: '白 1 点丁四中心要点，黑眼位被破，成死棋。',
   },
   {
+    id: 'bulky-five',
+    technique: 'life-death',
+    sub: 'bulky-five',
+    name: '刀把五要点',
+    baseDifficulty: 2,
+    mover: 'W',
+    boardSize: 9,
+    stones: [
+      { x: 4, y: 2, c: 'B' }, { x: 5, y: 3, c: 'B' }, { x: 3, y: 3, c: 'B' },
+      { x: 2, y: 4, c: 'B' }, { x: 3, y: 5, c: 'B' }, { x: 4, y: 6, c: 'B' },
+      { x: 5, y: 5, c: 'B' }, { x: 6, y: 4, c: 'B' },
+      { x: 6, y: 3, c: 'W' }, { x: 5, y: 2, c: 'W' }, { x: 2, y: 5, c: 'W' }, { x: 3, y: 6, c: 'W' },
+    ],
+    solution: [{ x: 4, y: 4, c: 'W' }],
+    note: '白 1 点刀把五中心要点，黑眼位被破，成死棋。',
+  },
+  {
     id: 'indirect-connect',
     technique: 'tesuji',
     sub: 'connection',
@@ -186,6 +219,36 @@ export const TEMPLATES = [
     solution: [{ x: 4, y: 7, c: 'B' }],
     note: '黑 1 一路扳提白子，是常见的边线官子手段。',
   },
+  {
+    id: 'endgame-sente',
+    technique: 'endgame',
+    sub: 'endgame-sente',
+    name: '先手官子（一路扳）',
+    baseDifficulty: 2,
+    mover: 'B',
+    boardSize: 9,
+    stones: [
+      { x: 3, y: 8, c: 'B' }, { x: 4, y: 8, c: 'B' },
+      { x: 5, y: 8, c: 'W' },
+    ],
+    solution: [{ x: 5, y: 7, c: 'B' }],
+    note: '黑 1 一路扳打吃，白须应一手，黑得先手官子便宜。',
+  },
+  {
+    id: 'cut-tesuji',
+    technique: 'tesuji',
+    sub: 'cut-tesuji',
+    name: '切断手筋',
+    baseDifficulty: 3,
+    mover: 'B',
+    boardSize: 9,
+    stones: [
+      { x: 3, y: 5, c: 'B' }, { x: 5, y: 5, c: 'B' },
+      { x: 3, y: 4, c: 'W' }, { x: 5, y: 4, c: 'W' },
+    ],
+    solution: [{ x: 4, y: 4, c: 'B' }],
+    note: '黑 1 切断两块白棋的联络，且断子自身安全（白无法吃掉）。',
+  },
 ];
 
 // 大类 → 子分支（多选）；暂无模板的子类在 UI 标注「待扩充」
@@ -209,7 +272,7 @@ export const CATEGORIES = [
     id: 'life-death', name: '死活',
     children: [
       { id: 'straight-three', name: '直三' }, { id: 'bent-three', name: '弯三' },
-      { id: 't-four', name: '丁四' }, { id: 'square-four', name: '方四' },
+      { id: 't-four', name: '丁四' }, { id: 'bulky-five', name: '刀把五' }, { id: 'square-four', name: '方四' },
     ],
   },
   {

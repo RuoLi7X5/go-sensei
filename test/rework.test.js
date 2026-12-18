@@ -78,6 +78,16 @@ test('生成器：子类多选过滤与 19 路左下角', () => {
   assert.equal(d.rank, '11k');
 });
 
+test('全部模板规则级校验通过', async () => {
+  const { TEMPLATES } = await import('../src/problems/templates.js');
+  const { verifyTemplate } = await import('../src/problems/verify.js');
+  assert.ok(TEMPLATES.length >= 15, `模板数 ${TEMPLATES.length}`);
+  for (const t of TEMPLATES) {
+    const v = verifyTemplate(t);
+    assert.ok(v.ok, `${t.id} 应通过: ${v.why}`);
+  }
+});
+
 test('parseInfo 处理负数与数组字段', () => {
   const info = parseInfo('info move Q16 visits 100 winrate 0.52 scoreLead -0.85 scoreMean -1.2 order 0 ownership [0.1 0.2] pv Q16 D4');
   assert.equal(info.move, 'Q16');

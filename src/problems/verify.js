@@ -42,7 +42,7 @@ export function verifyTemplate(tpl) {
   if (board.get(first.x, first.y) !== null) return { ok: false, why: '首点已有棋子' };
 
   // 征吃类：逐步验证解法序列（黑每手后白被打吃、白被迫应、末手提子）
-  if (tpl.sub === 'ladder') {
+  if (tpl.sub === 'ladder' || tpl.sub === 'connect-and-die') {
     let b = new MiniBoard(tpl.boardSize, tpl.stones);
     for (let i = 0; i < tpl.solution.length; i++) {
       const mv = tpl.solution[i];
@@ -63,14 +63,14 @@ export function verifyTemplate(tpl) {
         if (g.length === 0) return { ok: false, why: `解法第 ${i + 1} 手落点无白棋` };
       }
     }
-    return { ok: true, why: '征吃序列验证通过' };
+    return { ok: true, why: '解法序列验证通过' };
   }
 
   const res = board.play(tpl.mover, first.x, first.y);
   if (!res.ok) return { ok: false, why: '首手非法（自杀）' };
   const opp = tpl.mover === 'B' ? 'W' : 'B';
 
-  if (tpl.technique === 'capture' || tpl.sub === 'endgame-simple') {
+  if (tpl.technique === 'capture' || tpl.sub === 'endgame-simple' || tpl.sub === 'endgame-sente') {
     if (res.captured.length > 0) return { ok: true, why: '首手提子' };
     let atari = false;
     for (const s of res.board.stones()) {
@@ -83,6 +83,29 @@ export function verifyTemplate(tpl) {
   if (tpl.technique === 'life-death') {
     const ok = [first.x, first.y].every((v) => v >= 1 && v <= tpl.boardSize - 2);
     return { ok, why: ok ? '要点落子合法' : '要点超出预期位置' };
+  }
+
+  if (tpl.sub === 'cut-tesuji') {
+    // 切断手筋：首手落在两白块的切点，且白棋任何邻点攻击都无法吃掉断子（黑一手内保住 ≥2 气）
+    const wAdj = neigh([first.x, first.y]).filter(([a, b]) => res.board.get(a, b) === 'W').length;
+    if (wAdj < 2) return { ok: false, why: '首手未切断两块白棋' };
+    if (res.board.liberties(first.x, first.y).length < 2) return { ok: false, why: '断子气不足' };
+    // 白棋各邻点应一手
+    let sound = true;
+    for (const [a, b] of neigh([first.x, first.y])) {
+      if (res.board.get(a, b) !== null) continue;
+      const rw = res.board.play('W', a, b);
+      if (!rw.ok) continue;
+      let saved = false;
+      for (const [c, d] of neigh([first.x, first.y])) {
+        if (rw.board.get(c, d) !== null) continue;
+        const rb = rw.board.play('B', c, d);
+        if (rb.ok && rb.board.get(first.x, first.y) && rb.board.liberties(first.x, first.y).length >= 2) { saved = true; break; }
+      }
+      if (!saved) { sound = false; break; }
+    }
+    if (!sound) return { ok: false, why: '断子可被白棋吃掉' };
+    return { ok: true, why: '切断手筋成立' };
   }
 
   if (tpl.technique === 'connection') {
