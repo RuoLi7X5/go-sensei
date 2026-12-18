@@ -70,7 +70,7 @@ export function verifyTemplate(tpl) {
   if (!res.ok) return { ok: false, why: '首手非法（自杀）' };
   const opp = tpl.mover === 'B' ? 'W' : 'B';
 
-  if (tpl.technique === 'capture' || tpl.sub === 'endgame-simple' || tpl.sub === 'endgame-sente') {
+  if (tpl.technique === 'capture' && tpl.sub !== 'geta' || tpl.sub === 'endgame-simple' || tpl.sub === 'endgame-sente') {
     if (res.captured.length > 0) return { ok: true, why: '首手提子' };
     let atari = false;
     for (const s of res.board.stones()) {
@@ -108,6 +108,36 @@ export function verifyTemplate(tpl) {
     return { ok: true, why: '切断手筋成立' };
   }
 
+  if (tpl.sub === 'geta') {
+    // 枷吃：首手不与白相邻（飞/尖的枷）；白任意应手（含脱先），黑一手内必提或令白无合法逃点
+    const opp = tpl.mover === 'B' ? 'W' : 'B';
+    for (const s of tpl.stones) {
+      if (s.c === opp && Math.abs(s.x - first.x) + Math.abs(s.y - first.y) === 1) {
+        return { ok: false, why: '首手贴住白棋（非枷）' };
+      }
+    }
+    const r1 = board.play(tpl.mover, first.x, first.y);
+    if (!r1.ok) return { ok: false, why: '首手非法' };
+    const targets = tpl.stones.filter((s) => s.c === opp).map((s) => [s.x, s.y]);
+    const responses = [null, ...regionAround(r1.board, 2)];
+    for (const W1 of responses) {
+      let bA = r1.board;
+      if (W1) {
+        const rw = bA.play('W', W1[0], W1[1]);
+        if (!rw.ok) continue;
+        bA = rw.board;
+      }
+      let saved = false;
+      for (const B2 of regionAround(bA, 2)) {
+        const rb = bA.play('B', B2[0], B2[1]);
+        if (!rb.ok) continue;
+        if (whiteDeadOrCaptured(rb.board, opp, targets)) { saved = true; break; }
+      }
+      if (!saved) return { ok: false, why: `白 ${W1 ? W1.join(',') : '脱先'} 可突围` };
+    }
+    return { ok: true, why: '枷吃验证通过' };
+  }
+
   if (tpl.technique === 'connection') {
     // tpl.anchor: [B1, B2] 两块待联络的黑子（模板坐标系，对象 {x,y}）
     const a1 = tpl.anchor && tpl.anchor[0] ? [tpl.anchor[0].x, tpl.anchor[0].y] : null;
@@ -139,4 +169,38 @@ export function verifyTemplate(tpl) {
   }
 
   return { ok: true, why: 'ok' };
+}
+
+function regionAround(board, d) {
+  const out = new Set();
+  for (const s of board.stones()) {
+    for (let dx = -d; dx <= d; dx++) {
+      for (let dy = -d; dy <= d; dy++) {
+        const x = s.x + dx, y = s.y + dy;
+        if (x < 0 || y < 0 || x >= board.size || y >= board.size) continue;
+        if (board.get(x, y) === null) out.add(`${x},${y}`);
+      }
+    }
+  }
+  return [...out].map((k) => k.split(',').map(Number));
+}
+
+function whiteDeadOrCaptured(board, opp, targets) {
+  const seen = new Set();
+  for (const [tx, ty] of targets) {
+    if (board.get(tx, ty) !== opp) continue; // 已被提
+    const k = board.group(tx, ty).map(([a, b]) => `${a},${b}`).sort().join('|');
+    if (seen.has(k)) continue;
+    seen.add(k);
+    const libs = board.liberties(tx, ty);
+    if (libs.length > 1) return false;      // 有 ≥2 气的白块 → 已突围
+    if (libs.length === 1) {
+      // 打吃中：白被迫逃；逃点非法或逃后仍 1 气（黑下一手必提）→ 死
+      const rw = board.play(opp, libs[0][0], libs[0][1]);
+      if (!rw.ok) continue;
+      const after = rw.board.liberties(libs[0][0], libs[0][1]);
+      if (after.length > 1) return false;  // 白逃出后 ≥2 气 → 突围成功
+    }
+  }
+  return true;
 }

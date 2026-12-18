@@ -72,6 +72,23 @@ export const TEMPLATES = [
     note: '黑 1 抱吃：白 2 逃出后仍只有一口气（黑 3 位可提），白无法逃脱。',
   },
   {
+    id: 'geta',
+    technique: 'capture',
+    sub: 'geta',
+    name: '枷吃',
+    baseDifficulty: 3,
+    mover: 'B',
+    boardSize: 9,
+    stones: [
+      { x: 3, y: 4, c: 'B' }, { x: 4, y: 3, c: 'B' }, { x: 5, y: 3, c: 'B' },
+      { x: 4, y: 6, c: 'B' }, { x: 6, y: 4, c: 'B' }, { x: 3, y: 6, c: 'B' },
+      { x: 2, y: 5, c: 'B' },
+      { x: 4, y: 4, c: 'W' },
+    ],
+    solution: [{ x: 5, y: 5, c: 'B' }],
+    note: '黑 1 飞枷：白从任何方向突围，黑都能顺势打吃提净（枷吃）。',
+  },
+  {
     id: 'cut-atari',
     technique: 'capture',
     sub: 'cut-capture',
