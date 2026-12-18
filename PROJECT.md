@@ -51,7 +51,7 @@
 ### 待确认（需要用户决定）
 - [ ] 完整分析 333 手棋谱时是否提高到 100 visits 复查重点失误手（费用增加约 ¥0.5–1）
 - [ ] m2test 测试账号是否保留（含 3 盘批量导入的测试棋谱）
-- [x] GitHub 仓库地址已提供：`https://github.com/RuoLi7X5/go-sensei`（本地远程已配置；仓库暂不可匿名访问，等待凭据后推送）
+- [x] GitHub 仓库：`https://github.com/RuoLi7X5/go-sensei`（公开，代码已推送）
 - [ ] 公网部署平台选择（VPS / Railway / 其他）与域名
 - [ ] 段位映射表（`src/analysis/rank.js`）是否需要按真实段位数据校准
 
