@@ -18,7 +18,7 @@ function str(v) {
   return v === '' ? null : String(v);
 }
 
-function moveOf(node, color, size) {
+function moveOf(node, color, size, flip = false) {
   const raw = node.data[color];
   if (!raw) return null;
   const first = raw[0];
@@ -29,17 +29,18 @@ function moveOf(node, color, size) {
     if (Array.isArray(first[0]) && first[0].length === 2) return { x: first[0][0], y: first[0][1] };
     return null;
   }
-  if (typeof first === 'string') return parseVertexStr(first, size);
+  if (typeof first === 'string') return parseVertexStr(first, size, flip);
   return null;
 }
 
-function parseVertexStr(s, size) {
+function parseVertexStr(s, size, flip = false) {
   if (s === '' || s === 'tt') return { pass: true };
   if (s.length < 2) return null;
   const x = COL_INDEX[s[0]];
   const row = COL_INDEX[s[1]];
   if (x === undefined || row === undefined) return null;
-  return { x, y: size - 1 - row };
+  // 野狐导出的 SGF 行坐标上下颠倒（AP[foxwq] 标记），需翻转
+  return { x, y: flip ? row : size - 1 - row };
 }
 
 export function extractGame(text) {
@@ -50,9 +51,11 @@ export function extractGame(text) {
   const size = num(data.SZ) || 19;
   const komi = num(data.KM) ?? 0;
   const handicap = num(data.HA) ?? 0;
+  const app = (data.AP || []).map((v) => String(v)).join(' ');
+  const flip = /foxwq/i.test(app);
 
-  const setupB = (data.AB || []).map((v) => parseVertexStr(String(v), size)).filter((v) => v && !v.pass);
-  const setupW = (data.AW || []).map((v) => parseVertexStr(String(v), size)).filter((v) => v && !v.pass);
+  const setupB = (data.AB || []).map((v) => parseVertexStr(String(v), size, flip)).filter((v) => v && !v.pass);
+  const setupW = (data.AW || []).map((v) => parseVertexStr(String(v), size, flip)).filter((v) => v && !v.pass);
 
   const moves = [];
   let node = root;
@@ -62,8 +65,8 @@ export function extractGame(text) {
     branches += Math.max(0, kids.length - 1);
     if (kids.length === 0) break;
     node = kids[0];
-    const b = moveOf(node, 'B', size);
-    const w = moveOf(node, 'W', size);
+    const b = moveOf(node, 'B', size, flip);
+    const w = moveOf(node, 'W', size, flip);
     if (b) moves.push({ color: 'B', ...b });
     if (w) moves.push({ color: 'W', ...w });
   }

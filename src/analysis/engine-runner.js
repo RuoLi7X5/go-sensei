@@ -51,6 +51,19 @@ export async function analyzeGame({
       const pointsLost = mover === 'B' ? prevScoreBlack - sBlack : sBlack - prevScoreBlack;
       // 用 scoreMean 口径更稳（scoreLead 噪声大）
       const pointsLostMean = mover === 'B' ? prevMeanBlack - mBlack : mBlack - prevMeanBlack;
+      // 前 10 候选（当前盘面=该手之后，轮到 nextMover 下）
+      const afterCands = info.candidates || [];
+      const topMoves = afterCands.slice(0, 10).map((c) => ({
+        move: c.move, winrate: c.winrate, scoreLead: c.scoreLead, order: c.order,
+        pv: (c.pv || []).slice(0, 6).join(' '),
+      }));
+      // 实际落子在「走之前」盘面候选中的排名与复杂度
+      const beforeCands = (prevInfo && prevInfo.candidates) || [];
+      const playedIdx = beforeCands.findIndex((c) => c.move === m.vertex);
+      const playedRank = playedIdx >= 0 ? playedIdx : null;
+      const bestScore = numOf(beforeCands[0]?.scoreMean ?? beforeCands[0]?.scoreLead);
+      const candCount = bestScore == null ? null
+        : Math.max(0, beforeCands.filter((c) => Math.abs(numOf(c.scoreMean ?? c.scoreLead) - bestScore) <= 3).length - 1);
       results.push({
         no: i + 1,
         color: mover,
@@ -69,6 +82,9 @@ export async function analyzeGame({
         bestPv: (prevInfo.pv || []).slice(0, 8).join(' '),
         pv: (info.pv || []).slice(0, 10).join(' '),
         phase: phaseOf(i + 1, total),
+        topMoves: JSON.stringify(topMoves),
+        playedRank,
+        candCount,
       });
       if (collector) collector.push(results[results.length - 1]);
       prevFromBlack = fromBlack;
@@ -84,8 +100,8 @@ export async function analyzeGame({
 }
 
 async function analyzeOne(engine, mover, { maxVisits, timeoutMs }) {
-  const info = await engine.analyze(mover, { maxVisits, timeoutMs, intervalCs: 10 });
-  return info;
+  const r = await engine.analyze(mover, { maxVisits, timeoutMs, intervalCs: 10 });
+  return { ...r.best, candidates: r.candidates };
 }
 
 function winrateFromBlack(info, toMove) {
@@ -103,6 +119,10 @@ function meanBlack(info, toMove) {
 function round4(v) {
   if (v == null || !Number.isFinite(v)) return null;
   return Math.round(v * 10000) / 10000;
+}
+function numOf(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
 }
 
 // 失误手高精度复查：重放到失误手前一局面，用高 visits 重算该手损失与最佳手

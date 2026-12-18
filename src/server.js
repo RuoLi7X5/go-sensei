@@ -10,7 +10,7 @@ import { initDb, getDb, createUser, getUser, verifyPassword, createSession, sess
 import { extractGame } from './sgf.js';
 import { sendCode, fastLogin, balance as zhiziBalance } from './zhizi/rest.js';
 import { analyzeGame, recheckMoves, BudgetExceeded } from './analysis/engine-runner.js';
-import { buildReport } from './analysis/report.js';
+import { buildReport, playerMetrics } from './analysis/report.js';
 import { generateProblems, needsValidation } from './problems/generator.js';
 import { renderSvg } from './board.js';
 import { CATEGORIES, RANKS, TEMPLATES } from './problems/templates.js';
@@ -389,6 +389,45 @@ app.get('/api/games/:id/winrate.svg', async (req, reply) => {
   const rep = getReport(game.id);
   return reply.type('image/svg+xml').send(winrateSvg(moves, { threshold: rep ? rep.threshold : null }));
 });
+
+// 逐手数据（含前 10 候选），供回放面板与手数区间统计使用
+app.get('/api/games/:id/moves', async (req) => {
+  const user = userFromReq(req);
+  if (!user) return fail(401, '请先登录');
+  const game = getGame(Number(req.params.id), user.id);
+  if (!game) return fail(404, '棋谱不存在');
+  const rows = getDb().prepare('SELECT * FROM moves WHERE game_id = ? ORDER BY move_no').all(game.id);
+  return rows.map((m) => ({
+    no: m.move_no, color: m.color, vertex: m.vertex, phase: m.phase,
+    pointsLost: m.points_lost, bestVertex: m.best_vertex, playedRank: m.played_rank,
+    candCount: m.cand_count,
+    topMoves: m.top_moves ? safeParse(m.top_moves) : null,
+    verifiedLoss: m.verified_loss, verifiedBest: m.verified_best,
+  }));
+});
+
+// 黑白双方数据表（支持手数区间）
+app.get('/api/games/:id/table', async (req) => {
+  const user = userFromReq(req);
+  if (!user) return fail(401, '请先登录');
+  const game = getGame(Number(req.params.id), user.id);
+  if (!game) return fail(404, '棋谱不存在');
+  const from = Math.max(1, Number(req.query.from) || 1);
+  const to = Math.min(9999, Number(req.query.to) || 9999);
+  const rows = getDb().prepare('SELECT * FROM moves WHERE game_id = ? ORDER BY move_no').all(game.id);
+  const inRange = rows.filter((m) => m.move_no >= from && m.move_no <= to)
+    .map((m) => ({ ...m, no: m.move_no, color: m.color, vertex: m.vertex, phase: m.phase,
+      pointsLost: m.points_lost, bestVertex: m.best_vertex, playedRank: m.played_rank, candCount: m.cand_count }));
+  return {
+    from, to,
+    black: playerMetrics(inRange.filter((m) => m.color === 'B')),
+    white: playerMetrics(inRange.filter((m) => m.color === 'W')),
+  };
+});
+
+function safeParse(s) {
+  try { return JSON.parse(s); } catch { return null; }
+}
 
 // 六维雷达（0-10；棋谱不足或未做题的维度标「待积累」）
 app.get('/api/me/radar.svg', async (req, reply) => {

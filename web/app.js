@@ -5,6 +5,8 @@ let jobId = null;
 let meTheme = 'light', meBoard = 'classic', meStone = 'flat';
 let gamePage = 0, gameListCache = [];
 let categories = [], ranks = [], selectedSubs = [];
+let moveData = [];        // 逐手数据（含前10候选）
+let curGameMeta = null;
 
 async function api(path, opts = {}) {
   const headers = {};
@@ -200,6 +202,7 @@ async function openGame(id) {
     curGame = id;
     const list = await api('/api/games');
     const meta = (list.find((g) => g.id === id) || {}).meta || {};
+    curGameMeta = meta;
     totalMoves = meta.moves || 0;
     curMove = 0;
     jobId = null;
@@ -210,6 +213,10 @@ async function openGame(id) {
     if (r.report) renderReport(r.report, r.status);
     else $('reportBody').innerHTML = '<p class="muted">尚未分析。点击上方「开始分析」调用智子 KataGo 逐手分析（按 GPU 时长计费）。</p>';
     showBoard();
+    try {
+      moveData = await api(`/api/games/${id}/moves`);
+    } catch (e) { moveData = []; }
+    updateCandidatesPanel();
     renderGamePage();
     window.scrollTo({ top: 0, behavior: 'smooth' });
   } catch (e) { alert(e.message); }
@@ -219,6 +226,7 @@ function showBoard() {
   if (!curGame) return;
   $('boardImg').src = `/api/games/${curGame}/board.svg?move=${curMove}&auth=${encodeURIComponent(token)}&stone=${meStone}`;
   $('moveInfo').textContent = `第 ${curMove} / ${totalMoves} 手`;
+  updateCandidatesPanel();
 }
 $('btnFirst').onclick = () => { curMove = 0; showBoard(); };
 $('btnPrev').onclick = () => { curMove = Math.max(0, curMove - 1); showBoard(); };
@@ -261,8 +269,6 @@ async function pollJob(id) {
 }
 
 function renderReport(rp, status) {
-  const ph = Object.entries(rp.phases).map(([k, v]) =>
-    `<div class="phase"><b>${v.name}</b><br>${v.moves} 手<br>均损 ${v.avgPointsLost ?? '—'} 目<br><span class="badge">${v.rank}</span></div>`).join('');
   const ms = (rp.mistakes || []).map((m) => {
     let badge = '';
     let lossText = `损失 ${m.pointsLost} 目`;
@@ -280,15 +286,92 @@ function renderReport(rp, status) {
   const sug = (rp.suggestions || []).map((s) => `<li><b>${s.title}</b>：${s.reason}</li>`).join('');
   $('reportBody').innerHTML = `
     ${status === 'partial' ? '<div class="report-note">⚠ 部分分析（任务被中止/预算到限），以下基于已完成手数。</div>' : ''}
-    <div class="overall">综合段位 <span class="badge big">${rp.overall.rank}</span>
-      <span class="muted">（平均每手损失 ${rp.overall.avgPointsLost ?? '—'} 目，失误阈值 ${rp.threshold ?? '—'} 目）</span></div>
-    <div class="row">${ph}</div>
+    <h3>对局数据</h3>
+    <div class="row">
+      <select id="rangeSel">
+        <option value="global">全局</option>
+        <option value="opening">布局</option>
+        <option value="middlegame">中盘</option>
+        <option value="endgame">官子</option>
+        <option value="custom">指定手数区间</option>
+      </select>
+      <span class="hidden" id="rangeCustom"><input id="rangeFrom" type="number" min="1" style="width:64px">–<input id="rangeTo" type="number" min="1" style="width:64px"><button id="btnRange">应用</button></span>
+    </div>
+    <div class="tablewrap"><table id="dataTable"></table></div>
     <h3>黑方领先曲线</h3>
     <img src="/api/games/${curGame}/winrate.svg?auth=${encodeURIComponent(token)}" alt="领先曲线" style="width:100%;border-radius:8px">
     ${ms ? `<h3>明显失误 TOP${rp.mistakes.length}</h3><ul>${ms}</ul>` : '<p class="muted">未发现超过阈值的明显失误。</p>'}
     ${rp.falsePositives ? `<p class="muted">⚠️ ${rp.falsePositives} 处低精度误报已自动排除（复查后未达失误阈值）。</p>` : ''}
     ${sug ? '<h3>针对性训练建议</h3><ul>' + sug + '</ul>' : ''}
     <p class="muted">风格：占角 ${JSON.stringify(rp.style['开局占角偏好'])} ｜ 脱先率 ${rp.style['脱先率'] != null ? Math.round(rp.style['脱先率'] * 100) + '%' : '—'} ｜ 失误集中在${rp.style['失误集中阶段']}</p>`;
+  window.__lastReport = rp;
+  $('rangeSel').onchange = () => {
+    $('rangeCustom').classList.toggle('hidden', $('rangeSel').value !== 'custom');
+    applyRangeTable();
+  };
+  $('btnRange').onclick = applyRangeTable;
+  applyRangeTable();
+}
+
+function rangeBounds() {
+  const rp = window.__lastReport;
+  if (!rp) return { from: 1, to: totalMoves };
+  const o = rp.phases.opening.moves;
+  const m = rp.phases.middlegame.moves;
+  const sel = $('rangeSel').value;
+  if (sel === 'opening') return { from: 1, to: o };
+  if (sel === 'middlegame') return { from: o + 1, to: o + m };
+  if (sel === 'endgame') return { from: o + m + 1, to: totalMoves };
+  if (sel === 'custom') {
+    return { from: Math.max(1, Number($('rangeFrom').value) || 1), to: Math.min(totalMoves, Number($('rangeTo').value) || totalMoves) };
+  }
+  return { from: 1, to: totalMoves };
+}
+
+async function applyRangeTable() {
+  const { from, to } = rangeBounds();
+  const d = await api(`/api/games/${curGame}/table?from=${from}&to=${to}`).catch(() => null);
+  if (!d) return;
+  const row = (name, p, color) => `
+    <tr>
+      <td>${color}<br><b>${name || '—'}</b></td>
+      <td>${p.agreement != null ? p.agreement + '%' : '—'}</td>
+      <td>${p.avgPointsLost ?? '—'}</td>
+      <td>${p.top1Rate != null ? Math.round(p.top1Rate * 100) + '%' : '—'}</td>
+      <td>${p.top3Rate != null ? Math.round(p.top3Rate * 100) + '%' : '—'}</td>
+      <td>${p.difficultyLabel || '—'}</td>
+      <td><span class="badge">${p.rank}</span></td>
+    </tr>`;
+  $('dataTable').innerHTML = `
+    <thead><tr>
+      <th>棋手（${from}-${to} 手）</th><th>吻合度</th><th>平均目损</th><th>一选率</th><th>好手率</th><th>难度</th><th>段位评分</th>
+    </tr></thead>
+    <tbody>
+      ${row(curGameMeta ? curGameMeta.black : '黑', d.black, '⚫')}
+      ${row(curGameMeta ? curGameMeta.white : '白', d.white, '⚪')}
+    </tbody>`;
+}
+
+// 当前盘面前 10 选推荐（二选与一选胜率差 ≥80 点时视为只此一手，不展示）
+function updateCandidatesPanel() {
+  const panel = $('candPanel');
+  if (!curGame) return;
+  const m = moveData.find((x) => x.no === curMove);
+  const list = (m && m.topMoves) || [];
+  const c0 = list[0], c1 = list[1];
+  const onlyMove = c0 && c1 && ((c0.winrate ?? 0) - (c1.winrate ?? 0)) * 100 >= 80;
+  if (list.length === 0 || onlyMove) {
+    panel.classList.add('hidden');
+    return;
+  }
+  panel.classList.remove('hidden');
+  $('candList').innerHTML = list.slice(0, 10).map((c, i) => {
+    const wr = c.winrate != null ? (c.winrate * 100).toFixed(1) + '%' : '—';
+    const lead = c.scoreLead != null ? (c.scoreLead > 0 ? '+' : '') + Number(c.scoreLead).toFixed(1) : '—';
+    return `<div class="candrow"><span class="candrank ${i === 0 ? 'top' : ''}">${i + 1}</span>
+      <b>${c.move}</b> <span class="muted">胜率 ${wr} 目差 ${lead}</span>
+      <span class="muted candpv">${c.pv || ''}</span></div>`;
+  }).join('');
 }
 
 // ---------- 题目 ----------

@@ -113,3 +113,13 @@ details .ans img { margin-top: 6px; }
 .libtoolbar select { padding: 5px 8px; font-size: 13px; }
 .libtoolbar button { padding: 5px 9px; font-size: 12.5px; }
 .report-note { background: var(--bg); border-radius: 8px; padding: 8px 10px; margin: 8px 0; font-size: 13px; }
+.tablewrap { overflow-x: auto; margin: 8px 0; }
+#dataTable { border-collapse: collapse; width: 100%; font-size: 13px; }
+#dataTable th, #dataTable td { border: 1px solid var(--card-border); padding: 7px 6px; text-align: center; }
+#dataTable th { background: var(--bg); font-weight: 600; }
+#dataTable td:first-child { white-space: nowrap; }
+.candpanel { padding: 10px; }
+.candrow { display: flex; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px dashed var(--card-border); font-size: 13px; flex-wrap: wrap; }
+.candrank { display: inline-block; width: 20px; height: 20px; line-height: 20px; text-align: center; border-radius: 50%; background: var(--bg); color: var(--muted); font-size: 12px; }
+.candrank.top { background: var(--accent); color: #fff; font-weight: 700; }
+.candpv { flex-basis: 100%; padding-left: 28px; }

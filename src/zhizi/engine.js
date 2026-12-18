@@ -124,8 +124,13 @@ export class ZhiziEngine {
   // 单点分析：返回达到 maxVisits 或超时前的最后一条 order=0 信息
   async analyze(mover, { intervalCs = 10, maxVisits = 50, timeoutMs = 15000, ownership = false } = {}) {
     let best = null;
+    const candMap = new Map(); // move -> 最新 info
     const handler = (info) => {
       if (info.order === 0) best = info;
+      if (info.move) {
+        const prev = candMap.get(info.move);
+        if (!prev || (info.visits ?? 0) >= (prev.visits ?? 0)) candMap.set(info.move, info);
+      }
     };
     const remove = this.addInfoListener(handler);
     try {
@@ -140,7 +145,8 @@ export class ZhiziEngine {
       remove();
     }
     if (!best) throw new Error('分析超时：未收到 KataGo info（网络或引擎繁忙）');
-    return best;
+    const candidates = [...candMap.values()].sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
+    return { best, candidates };
   }
 
   async close() {

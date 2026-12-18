@@ -1,5 +1,6 @@
 import { phaseStats, PHASE_NAMES, phaseOf } from './phases.js';
 import { rankForAvgLoss } from './rank.js';
+import { DIFFICULTY_LABELS } from '../problems/kata-validate.js';
 
 const PHASE_WEIGHTS = { opening: 0.35, middlegame: 0.45, endgame: 0.2 };
 
@@ -52,6 +53,10 @@ export function buildReport(game, analyzedMoves) {
 
   const style = styleMetrics(game, analyzedMoves, stats);
   const suggestions = trainingSuggestions(phases, overallAvg, style, stats);
+  const players = {
+    black: playerSide(analyzedMoves, 'B'),
+    white: playerSide(analyzedMoves, 'W'),
+  };
 
   return {
     game: {
@@ -75,6 +80,45 @@ export function buildReport(game, analyzedMoves) {
     style,
     suggestions,
     threshold,
+    players,
+  };
+}
+
+// 单方指标（全局 + 三阶段）
+export function playerMetrics(list) {
+  const n = list.length;
+  if (n === 0) return { moves: 0, avgPointsLost: null, rank: '—', top1Rate: null, top3Rate: null, agreement: null, difficulty: null };
+  const withLoss = list.filter((m) => m.pointsLost != null && Number.isFinite(m.pointsLost));
+  const avgLoss = withLoss.length ? withLoss.reduce((a, m) => a + m.pointsLost, 0) / withLoss.length : null;
+  const top1 = list.filter((m) => (m.playedRank != null ? m.playedRank === 0 : (m.bestVertex && m.vertex === m.bestVertex))).length;
+  const top3 = list.filter((m) => m.playedRank != null && m.playedRank <= 2).length;
+  const hasRank = list.some((m) => m.playedRank != null);
+  const cands = list.filter((m) => m.candCount != null).map((m) => m.candCount);
+  const candAvg = cands.length ? cands.reduce((a, b) => a + b, 0) / cands.length : null;
+  // 吻合度：以 10 目为基准的贴合度（0-100，越高越贴合 KataGo）
+  const agreement = avgLoss != null ? Math.max(0, Math.min(100, Math.round(100 * (1 - avgLoss / 10)))) : null;
+  // 难度：该方每手面对的候选复杂度（KataGo 3 目内候选数的平均值 → 1-5 档）
+  const difficulty = candAvg != null ? (candAvg < 1.5 ? 1 : candAvg < 2.5 ? 2 : candAvg < 4 ? 3 : candAvg < 6 ? 4 : 5) : null;
+  return {
+    moves: n,
+    avgPointsLost: avgLoss != null ? round2(avgLoss) : null,
+    rank: rankForAvgLoss(avgLoss).label,
+    top1Rate: round2(top1 / n),
+    top3Rate: hasRank ? round2(top3 / n) : null,
+    agreement,
+    difficulty,
+    difficultyLabel: difficulty != null ? DIFFICULTY_LABELS[difficulty] : null,
+  };
+}
+
+function playerSide(moves, color) {
+  const mine = moves.filter((m) => m.color === color);
+  const byPhase = (p) => mine.filter((m) => m.phase === p);
+  return {
+    global: playerMetrics(mine),
+    opening: playerMetrics(byPhase('opening')),
+    middlegame: playerMetrics(byPhase('middlegame')),
+    endgame: playerMetrics(byPhase('endgame')),
   };
 }
 
