@@ -1,0 +1,93 @@
+// 模板规则级校验（生成器与测试共用）
+// capture：首手后对方有子被提或被打吃（1 气）
+// life-death：首手落在眼内要点且合法
+// connection：首手后白棋任意应对，黑一手内都能让两块黑棋重新联络
+import { MiniBoard } from './boardlogic.js';
+
+const key = (p) => `${p[0]},${p[1]}`;
+const neigh = (p) => [[p[0] + 1, p[1]], [p[0] - 1, p[1]], [p[0], p[1] + 1], [p[0], p[1] - 1]]
+  .filter(([a, b]) => a >= 0 && b >= 0 && a < 19 && b < 19);
+
+// 摆子合法性：坐标在盘内、无重复占点
+export function checkStones(stones, size) {
+  const seen = new Set();
+  for (const s of stones) {
+    if (s.x < 0 || s.y < 0 || s.x >= size || s.y >= size) return { ok: false, why: `越界 (${s.x},${s.y})` };
+    const k = `${s.x},${s.y}`;
+    if (seen.has(k)) return { ok: false, why: `重复占点 (${s.x},${s.y})` };
+    seen.add(k);
+  }
+  return { ok: true };
+}
+
+export function connected(board, p1, p2) {
+  if (board.get(p1[0], p1[1]) !== 'B' || board.get(p2[0], p2[1]) !== 'B') return false;
+  const seen = new Set([key(p1)]);
+  const st = [p1];
+  while (st.length) {
+    const p = st.pop();
+    for (const n of neigh(p)) {
+      if (board.get(n[0], n[1]) === 'B' && !seen.has(key(n))) {
+        seen.add(key(n));
+        st.push(n);
+      }
+    }
+  }
+  return seen.has(key(p2));
+}
+
+export function verifyTemplate(tpl) {
+  const first = tpl.solution[0];
+  const board = new MiniBoard(tpl.boardSize, tpl.stones);
+  if (board.get(first.x, first.y) !== null) return { ok: false, why: '首点已有棋子' };
+  const res = board.play(tpl.mover, first.x, first.y);
+  if (!res.ok) return { ok: false, why: '首手非法（自杀）' };
+  const opp = tpl.mover === 'B' ? 'W' : 'B';
+
+  if (tpl.technique === 'capture') {
+    if (res.captured.length > 0) return { ok: true, why: '首手提子' };
+    let atari = false;
+    for (const s of res.board.stones()) {
+      if (s.c === opp && res.board.liberties(s.x, s.y).length === 1) atari = true;
+    }
+    if (!atari) return { ok: false, why: '首手未形成打吃或提子' };
+    return { ok: true, why: '首手打吃' };
+  }
+
+  if (tpl.technique === 'life-death') {
+    const ok = [first.x, first.y].every((v) => v >= 1 && v <= tpl.boardSize - 2);
+    return { ok, why: ok ? '要点落子合法' : '要点超出预期位置' };
+  }
+
+  if (tpl.technique === 'connection') {
+    // tpl.anchor: [B1, B2] 两块待联络的黑子（模板坐标系，对象 {x,y}）
+    const a1 = tpl.anchor && tpl.anchor[0] ? [tpl.anchor[0].x, tpl.anchor[0].y] : null;
+    const a2 = tpl.anchor && tpl.anchor[1] ? [tpl.anchor[1].x, tpl.anchor[1].y] : null;
+    if (!a1 || !a2) return { ok: false, why: '缺少 anchor' };
+    if (connected(res.board, a1, a2)) return { ok: false, why: '首手即直接连接，过于简单' };
+    const region = new Set();
+    for (const s of res.board.stones()) {
+      for (const n of neigh([s.x, s.y])) {
+        if (res.board.get(n[0], n[1]) === null) region.add(key(n));
+      }
+    }
+    for (const wk of region) {
+      const w = wk.split(',').map(Number);
+      const rw = res.board.play('W', w[0], w[1]);
+      if (!rw.ok) continue;
+      const region2 = new Set(region);
+      for (const n of neigh(w)) region2.add(key(n));
+      let saved = false;
+      for (const rk of region2) {
+        const r = rk.split(',').map(Number);
+        if (rw.board.get(r[0], r[1]) !== null) continue;
+        const rb = rw.board.play('B', r[0], r[1]);
+        if (rb.ok && connected(rb.board, a1, a2)) { saved = true; break; }
+      }
+      if (!saved) return { ok: false, why: `白 ${w} 可阻止联络` };
+    }
+    return { ok: true, why: '白棋无法切断' };
+  }
+
+  return { ok: true, why: 'ok' };
+}

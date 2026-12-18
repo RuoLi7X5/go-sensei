@@ -1,0 +1,195 @@
+// 智子 KataGo 引擎会话：Socket.IO v4 stdin/stdout 桥 + GTP
+import { io } from 'socket.io-client';
+
+const decoder = new TextDecoder();
+
+function decodeChunk(chunk) {
+  if (typeof chunk === 'string') return chunk;
+  if (chunk instanceof ArrayBuffer) return decoder.decode(new Uint8Array(chunk));
+  if (ArrayBuffer.isView(chunk)) return decoder.decode(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+  if (chunk && chunk.data !== undefined) return decodeChunk(chunk.data);
+  return String(chunk ?? '');
+}
+
+export class ZhiziEngine {
+  constructor({ token, socketIOURL, onInfo, onLog = () => {} }) {
+    this.token = token;
+    this.url = socketIOURL;
+    this.infoListeners = [];
+    if (onInfo) this.infoListeners.push(onInfo);
+    this.onLog = onLog;
+    this.pending = new Map();
+    this.idc = 0;
+    this.stdoutBuf = '';
+    this.stderrBuf = '';
+    this._infoHandler = null;
+  }
+
+  addInfoListener(fn) {
+    this.infoListeners.push(fn);
+    return () => {
+      this.infoListeners = this.infoListeners.filter((f) => f !== fn);
+    };
+  }
+
+  async connect(timeoutMs = 60000) {
+    const socket = io(this.url, {
+      path: '/socket.io.v4',
+      query: { 'zz-socketio-token': this.token },
+      transports: ['websocket'],
+      reconnection: false,
+    });
+    this.socket = socket;
+
+    socket.on('stdout', (chunk) => this._onStdout(decodeChunk(chunk)));
+    socket.on('stderr', (chunk) => this.onLog('[stderr] ' + decodeChunk(chunk)));
+
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('引擎会话超时：等待 ready 事件超过 ' + timeoutMs + 'ms（检查智子余额/VIP）')), timeoutMs);
+      socket.once('ready', () => { clearTimeout(timer); resolve(); });
+      socket.once('connect_error', (e) => { clearTimeout(timer); reject(new Error('引擎连接失败: ' + e.message)); });
+    });
+    return this;
+  }
+
+  _onStdout(text) {
+    this.stdoutBuf += text;
+    let idx;
+    while ((idx = this.stdoutBuf.indexOf('\n')) !== -1) {
+      const line = this.stdoutBuf.slice(0, idx).trim();
+      this.stdoutBuf = this.stdoutBuf.slice(idx + 1);
+      if (!line) continue;
+      if (line.startsWith('info ')) {
+        this._handleInfoLine(line);
+        continue;
+      }
+      // GTP 应答: =id ... 或 ?id ...
+      const m = /^([=?])(\d*)\s*(.*)$/.exec(line);
+      if (m) {
+        const id = Number(m[2]);
+        if (Number.isFinite(id) && this.pending.has(id)) {
+          const p = this.pending.get(id);
+          this.pending.delete(id);
+          if (m[1] === '=') p.resolve(m[3]);
+          else p.reject(new Error('GTP 命令失败: ' + m[3]));
+          continue;
+        }
+      }
+      this.onLog('[gtp] ' + line);
+    }
+  }
+
+  _handleInfoLine(line) {
+    // 一行可能含多个 info 块
+    const blocks = line.split(/(?=info )/).filter((s) => s.trim().startsWith('info '));
+    for (const b of blocks) {
+      const info = parseInfo(b);
+      if (info) {
+        for (const fn of this.infoListeners) {
+          try { fn(info); } catch {}
+        }
+      }
+    }
+  }
+
+  _cmdId() { return ++this.idc; }
+
+  cmd(text, timeoutMs = 30000) {
+    const id = this._cmdId();
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('GTP 超时: ' + text)); }, timeoutMs);
+      this.pending.set(id, {
+        resolve: (v) => { clearTimeout(timer); resolve(v); },
+        reject: (e) => { clearTimeout(timer); reject(e); },
+      });
+      this.socket.emit('stdin', `${id} ${text}\n`);
+    });
+  }
+
+  // 同步一套局面（含摆子/让子），随后可开始分析
+  async syncPosition({ size, komi, moves, setupB = [], setupW = [], rules = 'chinese' }) {
+    await this.cmd(`boardsize ${size}`);
+    await this.cmd(`komi ${komi}`);
+    await this.cmd(`kata-set-rules ${rules}`);
+    await this.cmd('clear_board');
+    // 摆子：逐子 play 重放（题目/让子局面一般无提前提子）
+    for (const s of setupB) await this.cmd(`play B ${gtpPoint(s.x, s.y, size)}`);
+    for (const s of setupW) await this.cmd(`play W ${gtpPoint(s.x, s.y, size)}`);
+    for (const m of moves) {
+      if (m.pass) await this.cmd(`play ${m.color} pass`);
+      else await this.cmd(`play ${m.color} ${gtpPoint(m.x, m.y, size)}`);
+    }
+  }
+
+  // 单点分析：返回达到 maxVisits 或超时前的最后一条 order=0 信息
+  async analyze(mover, { intervalCs = 10, maxVisits = 50, timeoutMs = 15000, ownership = false } = {}) {
+    let best = null;
+    const handler = (info) => {
+      if (info.order === 0) best = info;
+    };
+    const remove = this.addInfoListener(handler);
+    try {
+      await this.cmd(`kata-analyze ${mover} ${intervalCs}${ownership ? ' ownership true' : ''}`);
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (best && best.visits >= maxVisits) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      await this.cmd('stop', 10000).catch(() => {});
+    } finally {
+      remove();
+    }
+    if (!best) throw new Error('分析超时：未收到 KataGo info（网络或引擎繁忙）');
+    return best;
+  }
+
+  async close() {
+    if (this.socket) {
+      try { this.socket.emit('stdin', 'stop\n'); } catch {}
+      this.socket.removeAllListeners();
+      this.socket.disconnect();
+      this.socket = null;
+    }
+  }
+}
+
+function gtpPoint(x, y, size) {
+  const L = 'ABCDEFGHJKLMNOPQRST';
+  return L[x] + String(size - y);
+}
+
+export function parseInfo(line) {
+  // info move Q16 visits 1234 winrate 0.52 scoreLead 1.8 order 0 pv Q16 D4 ...
+  // ownership 等数组字段以 [ v v ... ] 形式出现
+  const toks = line.trim().split(/\s+/);
+  if (toks[0] !== 'info') return null;
+  const info = {};
+  let i = 1;
+  while (i < toks.length) {
+    const k = toks[i];
+    if (k === 'pv') {
+      info.pv = toks.slice(i + 1);
+      break;
+    }
+    if (typeof toks[i + 1] === 'string' && toks[i + 1].startsWith('[')) {
+      // 数组字段：[v1 v2 ...]（括号可能与数字粘连，如 '[0.1' '0.2]'）
+      const vals = [];
+      let j = i + 1;
+      let closed = false;
+      while (j < toks.length && !closed) {
+        const raw = toks[j];
+        const t = raw.replace(/^\[/, '').replace(/\]$/, '');
+        if (t !== '') vals.push(Number(t));
+        if (raw.endsWith(']')) closed = true;
+        j++;
+      }
+      info[k] = vals;
+      i = j;
+      continue;
+    }
+    const v = toks[i + 1];
+    info[k] = /^-?\d+(\.\d+)?(e-?\d+)?$/.test(v) ? Number(v) : v;
+    i += 2;
+  }
+  return info;
+}

@@ -1,0 +1,10 @@
+# 本地数据（用户密码哈希、智子 token、棋谱库）绝不提交
+data/
+
+# 依赖与构建产物
+node_modules/
+*.log
+
+# 系统文件
+.DS_Store
+Thumbs.db

@@ -1,0 +1,559 @@
+// go-sensei 服务端：Fastify + SQLite + 智子接入 + 分析任务队列
+import Fastify from 'fastify';
+import fastifyStatic from '@fastify/static';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+import { initDb, getDb, createUser, getUser, verifyPassword, createSession, sessionUser,
+  setZhiziToken, getZhiziState, addGame, getGame, listGames, saveMoves, saveReport, getReport,
+  setGameStatus, addProblem, rateProblem, listProblems, updateProblemMeta, deleteProblem,
+  updateUserSettings, changePassword, userStats } from './db.js';
+import { extractGame } from './sgf.js';
+import { sendCode, fastLogin, balance as zhiziBalance } from './zhizi/rest.js';
+import { analyzeGame, BudgetExceeded } from './analysis/engine-runner.js';
+import { buildReport } from './analysis/report.js';
+import { generateProblems } from './problems/generator.js';
+import { renderSvg } from './board.js';
+import { CATEGORIES, RANKS } from './problems/templates.js';
+import { checkStones } from './problems/verify.js';
+import { looksLikeFoxUrl, foxUrlToSgf, fetchFoxGameList, fetchFoxSgf, parseFoxUrl } from './fox.js';
+import { growthSvg } from './analysis/growth.js';
+import { winrateSvg } from './analysis/winrate.js';
+import { radarSvg } from './analysis/radar.js';
+import { problemToSgf } from './problems/sgf-export.js';
+import { ZhiziEngine } from './zhizi/engine.js';
+import { fetchSocketToken } from './zhizi/rest.js';
+import { buildArgs } from './zhizi/config.js';
+import { validateProblemWithEngine, adjustedDifficulty, DIFFICULTY_LABELS } from './problems/kata-validate.js';
+import sharp from 'sharp';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const PORT = Number(process.env.PORT || 8921);
+
+initDb(process.env.DB_PATH || join(__dirname, '..', 'data', 'go-sensei.db'));
+
+const app = Fastify({ logger: false });
+await app.register(fastifyStatic, { root: join(__dirname, '..', 'web'), prefix: '/' });
+
+const jobs = new Map();
+let running = false;
+const queue = [];
+
+async function drainQueue() {
+  if (running) return;
+  const job = queue.shift();
+  if (!job) return;
+  running = true;
+  let collected = [];
+  try {
+    const user = sessionUser(job.token);
+    const zz = getZhiziState(user.id);
+    if (!zz || !zz.user_token) throw new Error('未登录智子：请先在「我的 / 智子」页用手机验证码登录');
+    const game = getGame(job.gameId, user.id);
+    const g = extractGame(game.sgf);
+    const moves = await analyzeGame({
+      game: g,
+      userToken: zz.user_token,
+      maxVisits: job.maxVisits,
+      maxMoves: job.maxMoves,
+      timeoutMsPerMove: job.timeoutMs,
+      maxBudgetYuan: job.maxBudgetYuan,
+      gpuType: job.gpuType,
+      onProgress: (p) => { job.progress = p; },
+      collector: collected,
+      signal: job.signal.signal,
+    });
+    saveMoves(game.id, moves);
+    const report = buildReport({ ...g, id: game.id, black: g.black, white: g.white, result: g.result, size: g.size, komi: g.komi }, moves);
+    saveReport(game.id, report);
+    setGameStatus(game.id, 'analyzed');
+    job.status = 'done';
+    job.report = report;
+  } catch (e) {
+    job.status = job.signal.aborted ? 'stopped' : 'error';
+    job.error = job.signal.aborted ? '已手动停止' : (e.message || String(e));
+    // 保留已分析完成的部分
+    try {
+      if (collected.length > 0) {
+        const u = sessionUser(job.token);
+        const game = u ? getGame(job.gameId, u.id) : null;
+        if (game) {
+          const g = extractGame(game.sgf);
+          saveMoves(game.id, collected);
+          const report = buildReport({ ...g, id: game.id, black: g.black, white: g.white, result: g.result, size: g.size, komi: g.komi }, collected);
+          saveReport(game.id, report);
+          setGameStatus(game.id, 'partial');
+          job.report = report;
+          job.partial = true;
+        }
+      }
+    } catch {}
+  } finally {
+    running = false;
+    drainQueue();
+  }
+}
+
+function startJob({ token, gameId, maxVisits, maxMoves, timeoutMs, maxBudgetYuan, gpuType }) {
+  const id = `${gameId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const job = {
+    id, token, gameId, maxVisits, maxMoves, timeoutMs, maxBudgetYuan, gpuType,
+    status: 'queued', progress: { done: 0, total: 0 }, report: null, error: null,
+    signal: new AbortController(),
+  };
+  jobs.set(id, job);
+  queue.push(job);
+  drainQueue();
+  return job;
+}
+
+function fail(status, msg) {
+  const e = new Error(msg);
+  e.statusCode = status;
+  throw e;
+}
+function requireUser(req) {
+  const auth = req.headers.authorization || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
+  const user = sessionUser(token);
+  if (!user) return fail(401, '请先登录');
+  return user;
+}
+function userFromReq(req) {
+  const auth = req.headers.authorization || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7) : (req.query.auth || null);
+  return sessionUser(token);
+}
+
+// ---------- 应用账号 ----------
+app.post('/api/auth/register', async (req) => {
+  const { username, password } = req.body || {};
+  if (!username || !password || String(password).length < 6) return fail(400, '用户名与至少 6 位密码必填');
+  const u = createUser(String(username), String(password));
+  return { token: createSession(u.id), username: u.username };
+});
+
+app.post('/api/auth/login', async (req) => {
+  const { username, password } = req.body || {};
+  const u = getUser(String(username || ''));
+  if (!u || !verifyPassword(String(password || ''), u.pass_salt, u.pass_hash)) return fail(401, '用户名或密码错误');
+  return { token: createSession(u.id), username: u.username };
+});
+
+app.post('/api/auth/password', async (req) => {
+  const user = requireUser(req);
+  const { oldPassword, newPassword } = req.body || {};
+  if (!oldPassword || !newPassword || String(newPassword).length < 6) return fail(400, '新密码至少 6 位');
+  changePassword(user.id, String(oldPassword), String(newPassword));
+  return { ok: true };
+});
+
+app.get('/api/me', async (req) => {
+  const user = requireUser(req);
+  return {
+    username: user.username,
+    theme: user.theme || 'light',
+    boardStyle: user.board_style || 'classic',
+    stats: userStats(user.id),
+  };
+});
+
+app.put('/api/me/settings', async (req) => {
+  const user = requireUser(req);
+  const { theme, boardStyle } = req.body || {};
+  if (theme != null && !['light', 'dark'].includes(theme)) return fail(400, '主题仅支持 light/dark');
+  if (boardStyle != null && !['classic', 'bamboo', 'slate'].includes(boardStyle)) return fail(400, '棋盘样式无效');
+  updateUserSettings(user.id, { theme, boardStyle });
+  return { ok: true };
+});
+
+// ---------- 智子账号 ----------
+app.post('/api/zhizi/send-code', async (req) => {
+  const { phone } = req.body || {};
+  if (!phone) return fail(400, '需要手机号');
+  await sendCode({ phone: String(phone) });
+  return { ok: true, msg: '验证码已发送（短信可能稍慢，注意查收）' };
+});
+
+app.post('/api/zhizi/confirm', async (req) => {
+  const user = requireUser(req);
+  const { phone, code } = req.body || {};
+  if (!phone || !code) return fail(400, '需要手机号与验证码');
+  const acct = await fastLogin({ phone: String(phone), verificationCode: String(code) });
+  if (!acct || !acct.token) throw new Error('登录返回缺少 token');
+  setZhiziToken(user.id, String(phone), acct.token);
+  return { ok: true, account: { id: acct.id, phone: acct.phone, isMembership: acct.isMembership } };
+});
+
+app.get('/api/zhizi/status', async (req) => {
+  const user = requireUser(req);
+  const zz = getZhiziState(user.id);
+  if (!zz || !zz.user_token) return { connected: false };
+  try {
+    const b = await zhiziBalance(zz.user_token);
+    return {
+      connected: true,
+      phone: zz.phone,
+      balance: {
+        remainingBalance: b.remainingBalance ?? null,
+        totalAmount: b.totalAmount ?? null,
+        yesterdayConsumption: b.yesterdayConsumption ?? null,
+      },
+    };
+  } catch (e) {
+    return { connected: true, phone: zz.phone, balanceError: e.message };
+  }
+});
+
+// ---------- 棋谱 ----------
+app.post('/api/games/import', async (req) => {
+  const user = requireUser(req);
+  const { sgf, name } = req.body || {};
+  if (!sgf || !String(sgf).trim()) return fail(400, '缺少 SGF 内容');
+  let sgfText = String(sgf);
+  let source = 'sgf';
+  let chessid = null;
+  if (looksLikeFoxUrl(sgfText)) {
+    try {
+      chessid = parseFoxUrl(sgfText)?.chessid || null;
+      if (chessid) {
+        const dup = getDb().prepare('SELECT id FROM games WHERE user_id = ? AND meta LIKE ?').get(user.id, `%${chessid}%`);
+        if (dup) return { id: dup.id, duplicated: true, msg: '该棋谱已在你库中，跳过重复导入' };
+      }
+      sgfText = await foxUrlToSgf(sgfText);
+      source = 'fox';
+    } catch (e) {
+      e.statusCode = 400;
+      throw e;
+    }
+  }
+  const g = extractGame(sgfText);
+  const id = addGame(user.id, {
+    name: name || `${g.black} vs ${g.white}`,
+    sgf: sgfText,
+    meta: { size: g.size, komi: g.komi, result: g.result, moves: g.moves.length, black: g.black, white: g.white, date: g.date, source, chessid },
+  });
+  const meta = JSON.parse(getDb().prepare('SELECT meta FROM games WHERE id = ?').get(id).meta);
+  return { id, ...meta };
+});
+
+app.post('/api/games/import-fox', async (req) => {
+  const user = requireUser(req);
+  const { uid, limit = 5 } = req.body || {};
+  if (!uid) return fail(400, '需要野狐 UID');
+  const list = await fetchFoxGameList(String(uid), { limit: Math.max(1, Math.min(20, Number(limit))) });
+  const existing = new Set();
+  for (const g of listGames(user.id)) {
+    const m = JSON.parse(g.meta || '{}');
+    if (m.chessid) existing.add(String(m.chessid));
+  }
+  let imported = 0;
+  const skipped = [];
+  const failed = [];
+  for (const item of list) {
+    if (existing.has(item.chessid)) { skipped.push(item.chessid); continue; }
+    try {
+      const sgf = await fetchFoxSgf(item.chessid);
+      const g = extractGame(sgf);
+      addGame(user.id, {
+        name: `${item.black} vs ${item.white}`,
+        sgf,
+        meta: { size: g.size, komi: g.komi, result: g.result, moves: g.moves.length, black: g.black, white: g.white, date: item.starttime, source: 'fox', chessid: item.chessid },
+      });
+      imported++;
+    } catch (e) {
+      failed.push(`${item.chessid}:${e.message}`);
+    }
+  }
+  return { imported, skipped: skipped.length, failed };
+});
+
+app.get('/api/games', async (req) => {
+  const user = requireUser(req);
+  return listGames(user.id).map((g) => ({ ...g, meta: JSON.parse(g.meta || '{}') }));
+});
+
+app.post('/api/games/:id/analyze', async (req) => {
+  const user = requireUser(req);
+  const game = getGame(Number(req.params.id), user.id);
+  if (!game) return fail(404, '棋谱不存在');
+  const { maxVisits = 50, maxMoves = null, timeoutMs = 15000, maxBudgetYuan = null, gpuType = '1x' } = req.body || {};
+  const auth = req.headers.authorization || '';
+  const job = startJob({
+    token: auth.startsWith('Bearer ') ? auth.slice(7) : null,
+    gameId: game.id,
+    maxVisits: Math.max(10, Math.min(500, Number(maxVisits))),
+    maxMoves: maxMoves ? Math.max(1, Number(maxMoves)) : null,
+    timeoutMs: Math.max(3000, Math.min(60000, Number(timeoutMs))),
+    maxBudgetYuan: maxBudgetYuan ? Number(maxBudgetYuan) : null,
+    gpuType,
+  });
+  return { jobId: job.id };
+});
+
+app.get('/api/jobs/:id', async (req) => {
+  const job = jobs.get(req.params.id);
+  if (!job) return fail(404, '任务不存在');
+  return { status: job.status, progress: job.progress, error: job.error, report: job.report, partial: !!job.partial };
+});
+
+app.post('/api/jobs/:id/stop', async (req) => {
+  const job = jobs.get(req.params.id);
+  if (!job) return fail(404, '任务不存在');
+  if (job.status === 'queued' || job.status === 'running') {
+    job.signal.abort();
+    job.status = 'stopping';
+    return { ok: true };
+  }
+  return { ok: false, msg: '任务已结束' };
+});
+
+app.get('/api/games/:id/report', async (req) => {
+  const user = requireUser(req);
+  const game = getGame(Number(req.params.id), user.id);
+  if (!game) return fail(404, '棋谱不存在');
+  return { status: game.status, report: getReport(game.id) };
+});
+
+app.get('/api/games/:id/board.svg', async (req, reply) => {
+  const user = userFromReq(req);
+  if (!user) return fail(401, '请先登录');
+  const game = getGame(Number(req.params.id), user.id);
+  if (!game) return fail(404, '棋谱不存在');
+  const g = extractGame(game.sgf);
+  const n = Math.max(0, Math.min(g.moves.length, Number(req.query.move ?? g.moves.length)));
+  const stones = [...g.setupB.map((s) => ({ ...s, c: 'B' })), ...g.setupW.map((s) => ({ ...s, c: 'W' }))];
+  for (let i = 0; i < n; i++) {
+    const m = g.moves[i];
+    if (!m.pass) stones.push({ x: m.x, y: m.y, c: m.color });
+  }
+  const last = n > 0 && !g.moves[n - 1].pass ? { x: g.moves[n - 1].x, y: g.moves[n - 1].y } : null;
+  const svg = renderSvg({
+    size: g.size, stones, last, px: 560,
+    caption: `第 ${n} 手 / 共 ${g.moves.length} 手`,
+    theme: user.board_style || 'classic',
+    stoneStyle: req.query.stone === 'convex' ? 'convex' : 'flat',
+  });
+  return reply.type('image/svg+xml').send(svg);
+});
+
+app.get('/api/growth.svg', async (req, reply) => {
+  const user = userFromReq(req);
+  if (!user) return fail(401, '请先登录');
+  const rows = getDb().prepare(`
+    SELECT g.id, g.created_at,
+      AVG(CASE WHEN m.phase='opening' THEN m.points_lost END) AS open_loss,
+      AVG(CASE WHEN m.phase='middlegame' THEN m.points_lost END) AS mid_loss,
+      AVG(CASE WHEN m.phase='endgame' THEN m.points_lost END) AS end_loss
+    FROM games g LEFT JOIN moves m ON m.game_id = g.id
+    WHERE g.user_id = ? AND g.status IN ('analyzed','partial')
+    GROUP BY g.id ORDER BY g.id`).all(user.id);
+  const rows2 = rows.map((r) => ({ id: r.id, at: r.created_at, openLoss: r.open_loss, midLoss: r.mid_loss, endLoss: r.end_loss }));
+  return reply.type('image/svg+xml').send(growthSvg(rows2));
+});
+
+app.get('/api/games/:id/winrate.svg', async (req, reply) => {
+  const user = userFromReq(req);
+  if (!user) return fail(401, '请先登录');
+  const game = getGame(Number(req.params.id), user.id);
+  if (!game) return fail(404, '棋谱不存在');
+  const rows = getDb().prepare('SELECT * FROM moves WHERE game_id = ? ORDER BY move_no').all(game.id);
+  const moves = rows.map((m) => ({ ...m, no: m.move_no, scoreLead: m.score_lead, pointsLost: m.points_lost }));
+  const rep = getReport(game.id);
+  return reply.type('image/svg+xml').send(winrateSvg(moves, { threshold: rep ? rep.threshold : null }));
+});
+
+// 六维雷达（0-10；棋谱不足或未做题的维度标「待积累」）
+app.get('/api/me/radar.svg', async (req, reply) => {
+  const user = userFromReq(req);
+  if (!user) return fail(401, '请先登录');
+  const db = getDb();
+  const phase = db.prepare(`
+    SELECT AVG(CASE WHEN m.phase='opening' THEN m.points_lost END) o,
+           AVG(CASE WHEN m.phase='middlegame' THEN m.points_lost END) m,
+           AVG(CASE WHEN m.phase='endgame' THEN m.points_lost END) e
+    FROM games g JOIN moves m ON m.game_id = g.id
+    WHERE g.user_id = ? AND g.status IN ('analyzed','partial')`).get(user.id) || {};
+  const rated = db.prepare(`
+    SELECT p.category, AVG(r.score) s, COUNT(*) n
+    FROM ratings r JOIN problems p ON p.id = r.problem_id
+    WHERE r.user_id = ? GROUP BY p.category`).all(user.id);
+  const byCat = {};
+  for (const r of rated) byCat[r.category] = r;
+  const lossScore = (v) => (v == null ? null : Math.max(0, Math.min(10, 10 - v)));
+  const rateScore = (r) => (r ? Math.max(0, Math.min(10, (r.s - 1) * 2.5)) : null);
+  const analyzed = db.prepare("SELECT COUNT(*) n FROM games WHERE user_id = ? AND status IN ('analyzed','partial')").get(user.id).n;
+  const dims = [
+    { name: '布局', score: lossScore(phase.o), note: analyzed < 3 ? '棋谱不足' : '' },
+    { name: '战斗', score: lossScore(phase.m), note: analyzed < 3 ? '棋谱不足' : '' },
+    { name: '对杀', score: rateScore(byCat.capture), note: byCat.capture ? '' : '做题解锁' },
+    { name: '死活', score: rateScore(byCat['life-death']), note: byCat['life-death'] ? '' : '做题解锁' },
+    { name: '计算', score: null, note: '待积累' },
+    { name: '官子', score: lossScore(phase.e), note: analyzed < 3 ? '棋谱不足' : '' },
+  ];
+  return reply.type('image/svg+xml').send(radarSvg(dims));
+});
+
+// ---------- 题目 ----------
+app.get('/api/problems/categories', async () => CATEGORIES);
+app.get('/api/problems/ranks', async () => RANKS);
+
+app.post('/api/problems/generate', async (req) => {
+  const { category = null, subs = null, difficultyRank = null, count = 3, save = false } = req.body || {};
+  const n = Math.max(1, Math.min(20, Number(count)));
+  const items = generateProblems({ category, subs: Array.isArray(subs) ? subs : null, difficultyRank, count: n });
+  const saved = [];
+  if (save) {
+    const user = requireUser(req);
+    for (const it of items) {
+      const sc = checkStones(it.stones, it.size);
+      if (!sc.ok) continue;
+      saved.push(addProblem({ ...it, userId: user.id }));
+    }
+  }
+  const slim = items.map((it) => ({
+    templateId: it.templateId, technique: it.technique, category: it.category, sub: it.sub,
+    name: it.name, mover: it.mover, size: it.size, problemSvg: it.problemSvg, answerSvg: it.answerSvg,
+    note: it.note, selfcheck: it.selfcheck, difficulty: it.difficulty, rank: it.rank,
+  }));
+  return { items: slim, saved };
+});
+
+app.post('/api/problems/:id/rate', async (req) => {
+  const user = requireUser(req);
+  const { score } = req.body || {};
+  rateProblem(Number(req.params.id), user.id, Math.max(1, Math.min(5, Number(score))));
+  return { ok: true };
+});
+
+// 修改题目档位/备注（题库绑定用户 id）
+app.put('/api/problems/:id', async (req) => {
+  const user = requireUser(req);
+  const { rank, note } = req.body || {};
+  if (rank != null && !RANKS.includes(rank)) return fail(400, '档位无效（15k–6d）');
+  updateProblemMeta(Number(req.params.id), user.id, { rank, note });
+  return { ok: true };
+});
+
+app.delete('/api/problems/:id', async (req) => {
+  const user = requireUser(req);
+  const n = deleteProblem(Number(req.params.id), user.id);
+  if (n === 0) return fail(404, '题目不存在或不属于你');
+  return { ok: true };
+});
+
+app.get('/api/problems/library', async (req) => {
+  const user = userFromReq(req);
+  const rows = listProblems({ userId: user ? user.id : null });
+  return rows.map((p) => ({
+    id: p.id, technique: p.technique, category: p.category, sub: p.sub, name: p.name, mover: p.mover,
+    rating_sum: p.rating_sum, rating_count: p.rating_count, difficulty: p.difficulty,
+    validated: p.validated, rank: p.rank, note: p.note, mine: p.user_id === (user ? user.id : null),
+  }));
+});
+
+app.get('/api/problems/:id/svg', async (req, reply) => {
+  const p = getDb().prepare('SELECT * FROM problems WHERE id = ?').get(Number(req.params.id));
+  if (!p) return fail(404, '题目不存在');
+  const stones = JSON.parse(p.stones);
+  const solution = JSON.parse(p.solution);
+  const withAnswer = req.query.answer === '1';
+  let ss = stones;
+  const labels = [];
+  if (withAnswer) {
+    ss = [...stones];
+    for (let i = 0; i < solution.length; i++) {
+      ss.push(solution[i]);
+      labels.push({ x: solution[i].x, y: solution[i].y, c: solution[i].c, text: String(i + 1) });
+    }
+  }
+  const svg = renderSvg({
+    size: p.board_size, stones: ss, labels, crop: true,
+    caption: `${withAnswer ? p.name + ' · 解答' : p.name + ' · ' + (p.mover === 'B' ? '黑先' : '白先')}${p.rank ? ' · ' + p.rank : ''}`,
+    theme: req.query.theme === 'bamboo' ? 'bamboo' : req.query.theme === 'slate' ? 'slate' : 'classic',
+  });
+  return reply.type('image/svg+xml').send(svg);
+});
+
+app.get('/api/problems/:id.sgf', async (req, reply) => {
+  const p = getDb().prepare('SELECT * FROM problems WHERE id = ?').get(Number(req.params.id));
+  if (!p) return fail(404, '题目不存在');
+  const sgf = problemToSgf({
+    size: p.board_size,
+    stones: JSON.parse(p.stones),
+    solution: JSON.parse(p.solution),
+    mover: p.mover,
+    name: p.name,
+    note: p.note,
+  });
+  return reply.type('application/x-go-sgf').header('Content-Disposition', `attachment; filename="go-sensei-${p.id}.sgf"`).send(sgf);
+});
+
+app.get('/api/problems/:id.png', async (req, reply) => {
+  const p = getDb().prepare('SELECT * FROM problems WHERE id = ?').get(Number(req.params.id));
+  if (!p) return fail(404, '题目不存在');
+  const stones = JSON.parse(p.stones);
+  const withAnswer = req.query.answer === '1';
+  let ss = stones;
+  const labels = [];
+  if (withAnswer) {
+    const solution = JSON.parse(p.solution);
+    ss = [...stones];
+    for (let i = 0; i < solution.length; i++) {
+      ss.push(solution[i]);
+      labels.push({ x: solution[i].x, y: solution[i].y, c: solution[i].c, text: String(i + 1) });
+    }
+  }
+  const svg = renderSvg({ size: p.board_size, stones: ss, labels, crop: true, caption: `${p.name}${withAnswer ? ' · 解答' : ''}` });
+  const png = await sharp(Buffer.from(svg)).png().toBuffer();
+  return reply.type('image/png').header('Content-Disposition', `attachment; filename="go-sensei-${p.id}${withAnswer ? '-answer' : ''}.png"`).send(png);
+});
+
+// 智子校验题目
+app.post('/api/problems/validate', async (req) => {
+  const user = requireUser(req);
+  const zz = getZhiziState(user.id);
+  if (!zz || !zz.user_token) return fail(400, '未登录智子：请先在「我的 / 智子」页登录');
+  const { problemId } = req.body || {};
+  const p = getDb().prepare('SELECT * FROM problems WHERE id = ?').get(Number(problemId));
+  if (!p) return fail(404, '题目不存在');
+  const { token: socketToken, socketIOURL } = await fetchSocketToken(zz.user_token, buildArgs({ gpuType: '1x' }));
+  const engine = await new ZhiziEngine({ token: socketToken, socketIOURL }).connect();
+  try {
+    const r = await validateProblemWithEngine(engine, {
+      size: p.board_size,
+      stones: JSON.parse(p.stones),
+      mover: p.mover,
+      solution: JSON.parse(p.solution),
+    }, { maxVisits: 300 });
+    if (r.ok) {
+      const diff = adjustedDifficulty(p.difficulty ?? 3, r.marginPts ?? 10, r.visits ?? 300);
+      r.difficulty = diff;
+      r.difficultyLabel = DIFFICULTY_LABELS[diff];
+      getDb().prepare('UPDATE problems SET validated = 1, difficulty = ? WHERE id = ?').run(diff, p.id);
+    }
+    return r;
+  } finally {
+    await engine.close();
+  }
+});
+
+app.get('/api/health', async () => ({ ok: true, version: '0.2.0' }));
+
+app.setErrorHandler((err, req, reply) => {
+  const status = err.statusCode || 500;
+  if (status >= 500) console.error('[server]', err.message);
+  reply.status(status).send({ error: err.message || '服务错误' });
+});
+
+export function startServer() {
+  return app.listen({ port: PORT, host: '0.0.0.0' }).then(() => {
+    console.log(`go-sensei 已启动: http://127.0.0.1:${PORT}`);
+  });
+}
+export function stopServer() {
+  return app.close();
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  startServer();
+}

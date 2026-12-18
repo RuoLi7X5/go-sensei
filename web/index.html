@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>go-sensei 围棋教练</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <h1>⚫ go-sensei</h1>
+    <span id="who" class="muted"></span>
+  </header>
+  <nav id="tabs">
+    <button data-tab="analyze" class="active">棋谱分析</button>
+    <button data-tab="problems">题目训练</button>
+    <button data-tab="me">我的</button>
+  </nav>
+  <main>
+    <!-- ============ 棋谱分析 ============ -->
+    <section id="tab-analyze" class="tab active">
+      <details class="card" id="importPanel">
+        <summary>📥 导入棋谱（SGF / 野狐链接 / UID 批量）</summary>
+        <textarea id="sgfText" rows="4" placeholder="粘贴 SGF 内容，或野狐「分享→复制链接」的网址"></textarea>
+        <div class="row">
+          <input type="file" id="sgfFile" accept=".sgf">
+          <button id="btnImport">导入</button>
+        </div>
+        <div class="row">
+          <input id="foxUid" placeholder="野狐 UID（如 533780179）">
+          <button id="btnFoxBatch">按 UID 批量导入 5 盘</button>
+        </div>
+      </details>
+
+      <div class="card hidden" id="boardCard">
+        <div class="boardhead">
+          <b id="boardTitle"></b>
+          <div class="row inline">
+            <select id="visitsSel">
+              <option value="30">快速 30</option>
+              <option value="50" selected>标准 50</option>
+              <option value="100">精细 100</option>
+            </select>
+            <button id="btnAnalyze" class="primary">开始分析</button>
+          </div>
+        </div>
+        <div class="boardwrap"><img id="boardImg" alt="棋盘" src=""></div>
+        <div class="row center">
+          <button id="btnFirst">⏮</button>
+          <button id="btnPrev">◀</button>
+          <span id="moveInfo" class="muted"></span>
+          <button id="btnNext">▶</button>
+          <button id="btnLast">⏭</button>
+        </div>
+        <div id="jobInfo" class="muted"></div>
+      </div>
+
+      <div class="card hidden" id="reportCard">
+        <h2>分析报告</h2>
+        <div id="reportBody"></div>
+      </div>
+
+      <div class="card">
+        <h2>我的棋谱 <span id="gameCount" class="muted"></span></h2>
+        <div id="gameList"></div>
+        <div class="row center" id="gamePager"></div>
+      </div>
+    </section>
+
+    <!-- ============ 题目训练 ============ -->
+    <section id="tab-problems" class="tab">
+      <div class="card">
+        <h2>🎯 题目生成器</h2>
+        <div class="row">
+          <select id="catSel"></select>
+          <select id="rankSel"></select>
+        </div>
+        <div class="subs" id="subBox"></div>
+        <div class="row">
+          <select id="countSel">
+            <option value="1">1 题</option>
+            <option value="3" selected>3 题</option>
+            <option value="6">6 题</option>
+            <option value="10">10 题</option>
+          </select>
+          <button id="btnGen" class="primary">生成题目</button>
+          <button id="btnGenSave">生成并保存</button>
+        </div>
+        <p class="muted">勾选子分支后随机混合生成；题目在 19 路棋盘左下角呈现，只显示局部。标注「待扩充」的子类暂无模板。</p>
+        <div id="problemGrid" class="grid"></div>
+      </div>
+      <div class="card">
+        <h2>📚 我的题库 <span id="libCount" class="muted"></span></h2>
+        <p class="muted">题库数据与你账号绑定。可直接改档位、评分、下载或删除。</p>
+        <div id="library"></div>
+      </div>
+    </section>
+
+    <!-- ============ 我的 ============ -->
+    <section id="tab-me" class="tab">
+      <div class="card hidden" id="authCard">
+        <h2>登录 / 注册</h2>
+        <div class="row">
+          <input id="username" placeholder="用户名">
+          <input id="password" type="password" placeholder="密码">
+        </div>
+        <div class="row">
+          <button id="btnRegister">注册</button>
+          <button id="btnLogin" class="primary">登录</button>
+        </div>
+      </div>
+
+      <div class="card hidden" id="profileCard">
+        <h2>👤 <span id="meName"></span></h2>
+        <div class="stats" id="meStats"></div>
+        <button id="btnLogout">退出登录</button>
+      </div>
+
+      <div class="card" id="zhiziCard">
+        <h2>🤖 智子围棋接入</h2>
+        <p id="zhiziStatus" class="muted">未登录智子</p>
+        <div class="row">
+          <input id="phone" placeholder="智子注册手机号">
+          <button id="btnSendCode">发验证码</button>
+        </div>
+        <div class="row">
+          <input id="code" placeholder="验证码">
+          <button id="btnZhiziLogin" class="primary">登录智子</button>
+        </div>
+      </div>
+
+      <div class="card hidden" id="settingsCard">
+        <h2>⚙️ 设置</h2>
+        <div class="row">
+          <label>外观</label>
+          <select id="themeSel">
+            <option value="light">明亮</option>
+            <option value="dark">暗色</option>
+          </select>
+          <label>棋盘</label>
+          <select id="boardStyleSel">
+            <option value="classic">经典木纹</option>
+            <option value="bamboo">竹色</option>
+            <option value="slate">石板蓝</option>
+          </select>
+          <label>棋子</label>
+          <select id="stoneStyleSel">
+            <option value="flat">平面</option>
+            <option value="convex">双凸</option>
+          </select>
+        </div>
+        <h3>修改密码</h3>
+        <div class="row">
+          <input id="oldPass" type="password" placeholder="原密码">
+          <input id="newPass" type="password" placeholder="新密码（≥6位）">
+          <button id="btnChangePass">修改</button>
+        </div>
+      </div>
+
+      <div class="card hidden" id="growthCard">
+        <h2>📈 成长曲线</h2>
+        <p id="growthHint" class="muted"></p>
+        <img id="growthImg" alt="成长曲线" src="">
+      </div>
+
+      <div class="card hidden" id="radarCard">
+        <h2>🧭 六维能力雷达</h2>
+        <img id="radarImg" alt="六维雷达" src="">
+      </div>
+    </section>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>

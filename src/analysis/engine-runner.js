@@ -1,0 +1,106 @@
+// 逐手分析流水线：重放棋谱，每手 kata-analyze，计算目差损失与胜率损失
+import { ZhiziEngine } from '../zhizi/engine.js';
+import { fetchSocketToken } from '../zhizi/rest.js';
+import { buildArgs } from '../zhizi/config.js';
+import { gtpVertex } from '../board.js';
+import { phaseOf } from './phases.js';
+
+export class BudgetExceeded extends Error {}
+
+export async function analyzeGame({
+  game,                  // extractGame() 结果
+  userToken,
+  maxVisits = 50,
+  maxMoves = null,        // 只分析前 N 手（试跑/预算控制）
+  timeoutMsPerMove = 15000,
+  maxBudgetYuan = null,  // 超预算即中止（粗略按 gpu 单价与耗时估算）
+  gpuType = '1x',
+  onProgress = () => {},
+  signal = null,
+  collector = null,        // 逐手结果收集器（中断时仍可保存已完成部分）
+}) {
+  const { token: socketToken, socketIOURL } = await fetchSocketToken(userToken, buildArgs({ gpuType }));
+  const engine = await new ZhiziEngine({ token: socketToken, socketIOURL }).connect();
+  const deadline = maxBudgetYuan ? Date.now() + (maxBudgetYuan / 0.3) * 3600 * 1000 : null; // 粗略：0.3 元/小时
+  try {
+    // 只同步初始局面（摆子/让子），实战着法由下方循环逐手重放
+    await engine.syncPosition({ size: game.size, komi: game.komi, moves: [], setupB: game.setupB || [], setupW: game.setupW || [] });
+    const results = [];
+    const total = game.moves.length;
+
+    // 第 0 手：初始局面（贴目后）分析（B 视角）
+    let prevInfo = await analyzeOne(engine, 'B', { maxVisits, timeoutMs: timeoutMsPerMove });
+    let prevFromBlack = winrateFromBlack(prevInfo, 'B');
+    let prevScoreBlack = scoreBlack(prevInfo, 'B');
+    let prevMeanBlack = meanBlack(prevInfo, 'B');
+
+    // 逐手重放+分析
+    const limit = maxMoves ? Math.min(total, maxMoves) : total;
+    for (let i = 0; i < limit; i++) {
+      if (signal?.aborted) throw new Error('任务已取消');
+      if (deadline && Date.now() > deadline) throw new BudgetExceeded(`超过预算上限 ${maxBudgetYuan} 元，分析中止`);
+      const m = game.moves[i];
+      const mover = m.color;
+      const nextMover = mover === 'B' ? 'W' : 'B';
+      await engine.cmd(`play ${mover} ${m.pass ? 'pass' : gtpVertex(m.x, m.y, game.size)}`);
+      const info = await analyzeOne(engine, nextMover, { maxVisits, timeoutMs: timeoutMsPerMove });
+      const fromBlack = winrateFromBlack(info, nextMover);
+      const sBlack = scoreBlack(info, nextMover);
+      const mBlack = meanBlack(info, nextMover);
+      const winrateLoss = mover === 'B' ? prevFromBlack - fromBlack : (1 - prevFromBlack) - (1 - fromBlack);
+      const pointsLost = mover === 'B' ? prevScoreBlack - sBlack : sBlack - prevScoreBlack;
+      // 用 scoreMean 口径更稳（scoreLead 噪声大）
+      const pointsLostMean = mover === 'B' ? prevMeanBlack - mBlack : mBlack - prevMeanBlack;
+      results.push({
+        no: i + 1,
+        color: mover,
+        x: m.x ?? null,
+        y: m.y ?? null,
+        pass: !!m.pass,
+        vertex: m.pass ? 'pass' : gtpVertex(m.x, m.y, game.size),
+        visits: info.visits || 0,
+        winrateLoss: round4(winrateLoss),
+        pointsLost: round4(pointsLostMean ?? pointsLost),
+        pointsLostLead: round4(pointsLost),
+        scoreLead: info.scoreLead ?? null,
+        scoreMean: info.scoreMean ?? null,
+        // 失误建议 = 该方走之前局面的最优手（不是对手的应对）
+        bestVertex: prevInfo.move || '',
+        bestPv: (prevInfo.pv || []).slice(0, 8).join(' '),
+        pv: (info.pv || []).slice(0, 10).join(' '),
+        phase: phaseOf(i + 1, total),
+      });
+      if (collector) collector.push(results[results.length - 1]);
+      prevFromBlack = fromBlack;
+      prevScoreBlack = sBlack;
+      prevMeanBlack = mBlack;
+      prevInfo = info;
+      onProgress({ done: i + 1, total: limit });
+    }
+    return results;
+  } finally {
+    await engine.close();
+  }
+}
+
+async function analyzeOne(engine, mover, { maxVisits, timeoutMs }) {
+  const info = await engine.analyze(mover, { maxVisits, timeoutMs, intervalCs: 10 });
+  return info;
+}
+
+function winrateFromBlack(info, toMove) {
+  if (info.winrate == null) return null;
+  return toMove === 'B' ? info.winrate : 1 - info.winrate;
+}
+function scoreBlack(info, toMove) {
+  if (info.scoreLead == null) return null;
+  return toMove === 'B' ? info.scoreLead : -info.scoreLead;
+}
+function meanBlack(info, toMove) {
+  if (info.scoreMean == null) return null;
+  return toMove === 'B' ? info.scoreMean : -info.scoreMean;
+}
+function round4(v) {
+  if (v == null || !Number.isFinite(v)) return null;
+  return Math.round(v * 10000) / 10000;
+}
