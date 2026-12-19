@@ -223,6 +223,16 @@ export function saveRechecks(gameId, list) {
     up.run(r.verifiedLoss ?? null, r.bestVertex || null, (r.bestPv || '').slice(0, 200) || null, gameId, r.no);
   }
 }
+
+// 焦点加深：仅更新单手的分析字段（不影响其他手）
+export function updateMoveDeep(gameId, no, f) {
+  getDb().prepare(`UPDATE moves SET visits = ?, winrate_loss = ?, points_lost = ?, winrate_before = ?, winrate_after = ?,
+    score_lead = ?, score_mean = ?, score_stdev = ?, best_vertex = ?, pv = ?, top_moves = ?, played_rank = ?, cand_count = ?
+    WHERE game_id = ? AND move_no = ?`).run(
+    f.visits ?? null, f.winrateLoss ?? null, f.pointsLost ?? null, f.winrateBefore ?? null, f.winrateAfter ?? null,
+    f.scoreLead ?? null, f.scoreMean ?? null, f.scoreStdev ?? null, f.bestVertex ?? null, f.pv ?? null,
+    f.topMoves ?? null, f.playedRank ?? null, f.candCount ?? null, gameId, no);
+}
 export function getReport(gameId) {
   const r = getDb().prepare('SELECT * FROM reports WHERE game_id = ?').get(gameId);
   return r ? JSON.parse(r.json) : null;

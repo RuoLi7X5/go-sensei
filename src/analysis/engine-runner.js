@@ -34,9 +34,6 @@ export async function analyzeGame({
     // 一遍：从初始局面逐手分析；结束回退到起点供下一遍加深
     const doPass = async (maxVisits) => {
       let prevInfo = await analyzeLiveOne(engine, 'B', { maxVisits, timeoutMs: timeoutMsPerMove });
-      let prevFromBlack = winrateFromBlack(prevInfo, 'B');
-      let prevScoreBlack = scoreBlack(prevInfo, 'B');
-      let prevMeanBlack = meanBlack(prevInfo, 'B');
       for (let i = 0; i < total; i++) {
         if (signal?.aborted) throw new Error('任务已取消');
         if (deadline && Date.now() > deadline) throw new BudgetExceeded(`超过预算上限 ${maxBudgetYuan} 元，分析中止`);
@@ -44,51 +41,13 @@ export async function analyzeGame({
         const mover = m.color;
         const nextMover = mover === 'B' ? 'W' : 'B';
         await engine.playLive(`play ${mover} ${m.pass ? 'pass' : gtpVertex(m.x, m.y, game.size)}`, nextMover);
-        const info = await analyzeLiveOne(engine, nextMover, { maxVisits, timeoutMs: timeoutMsPerMove });
-        const fromBlack = winrateFromBlack(info, nextMover);
-        const sBlack = scoreBlack(info, nextMover);
-        const mBlack = meanBlack(info, nextMover);
-        const winrateLoss = mover === 'B' ? prevFromBlack - fromBlack : (1 - prevFromBlack) - (1 - fromBlack);
-        const pointsLost = mover === 'B' ? prevScoreBlack - sBlack : sBlack - prevScoreBlack;
-        const pointsLostMean = mover === 'B' ? prevMeanBlack - mBlack : mBlack - prevMeanBlack;
-        const afterCands = info.candidates || [];
-        const topMoves = afterCands.slice(0, 10).map((c) => ({
-          move: c.move, winrate: c.winrate, scoreLead: c.scoreLead, order: c.order,
-          pv: (c.pv || []).slice(0, 6).join(' '), prior: c.prior ?? null, visits: c.visits ?? 0,
-        }));
-        const beforeCands = (prevInfo && prevInfo.candidates) || [];
-        const playedIdx = beforeCands.findIndex((c) => c.move === m.vertex);
-        const playedRank = playedIdx >= 0 ? playedIdx : null;
-        const bestScore = numOf(beforeCands[0]?.scoreMean ?? beforeCands[0]?.scoreLead);
-        const candCount = bestScore == null ? null
-          : Math.max(0, beforeCands.filter((c) => Math.abs(numOf(c.scoreMean ?? c.scoreLead) - bestScore) <= 1).length - 1);
-        results[i] = {
-          no: i + 1,
-          color: mover,
-          x: m.x ?? null,
-          y: m.y ?? null,
-          pass: !!m.pass,
-          vertex: m.pass ? 'pass' : gtpVertex(m.x, m.y, game.size),
-          visits: info.visits || 0,
-          winrateLoss: round4(winrateLoss),
-          pointsLost: round4(pointsLostMean ?? pointsLost),
-          pointsLostLead: round4(pointsLost),
-          winrateBefore: round4(prevFromBlack),
-          winrateAfter: round4(fromBlack),
-          scoreLead: info.scoreLead ?? null,
-          scoreMean: info.scoreMean ?? null,
-          bestVertex: prevInfo.move || '',
-          bestPv: (prevInfo.pv || []).slice(0, 8).join(' '),
-          pv: (info.pv || []).slice(0, 10).join(' '),
-          phase: phaseOf(i + 1, total),
-          topMoves: JSON.stringify(topMoves),
-          playedRank,
-          candCount,
-          scoreStdev: info.scoreStdev ?? null,
+        // 已深析（如焦点加深）的手数：只做极速刷新供前后手衔接，不覆盖深数据
+        const keepDeep = collector && collector[i] && (collector[i].visits || 0) >= maxVisits * 2;
+        const info = await analyzeLiveOne(engine, nextMover, { maxVisits: keepDeep ? 1 : maxVisits, timeoutMs: timeoutMsPerMove });
+        if (!keepDeep) results[i] = {
+          ...buildMoveRecord({ i, m, mover, nextMover, prevInfo, info, total, size: game.size }),
         };
-        prevFromBlack = fromBlack;
-        prevScoreBlack = sBlack;
-        prevMeanBlack = mBlack;
+        if (collector) collector[i] = results[i];
         prevInfo = info;
         onProgress({ done: i + 1, total, pass, tier: maxVisits });
       }
@@ -118,6 +77,54 @@ export async function analyzeGame({
   }
 }
 
+// 单手分析结果构造（遍循环与焦点加深共用）
+export function buildMoveRecord({ i, m, mover, nextMover, prevInfo, info, total, size = 19 }) {
+  const prevFromBlack = winrateFromBlack(prevInfo, mover);
+  const fromBlack = winrateFromBlack(info, nextMover);
+  const prevScoreBlack = scoreBlack(prevInfo, mover);
+  const sBlack = scoreBlack(info, nextMover);
+  const prevMeanBlack = meanBlack(prevInfo, mover);
+  const mBlack = meanBlack(info, nextMover);
+  const winrateLoss = mover === 'B' ? prevFromBlack - fromBlack : (1 - prevFromBlack) - (1 - fromBlack);
+  const pointsLost = mover === 'B' ? prevScoreBlack - sBlack : sBlack - prevScoreBlack;
+  const pointsLostMean = mover === 'B' ? prevMeanBlack - mBlack : mBlack - prevMeanBlack;
+  const afterCands = info.candidates || [];
+  const topMoves = afterCands.slice(0, 10).map((c) => ({
+    move: c.move, winrate: c.winrate, scoreLead: c.scoreLead, order: c.order,
+    pv: (c.pv || []).slice(0, 6).join(' '), prior: c.prior ?? null, visits: c.visits ?? 0,
+  }));
+  const beforeCands = (prevInfo && prevInfo.candidates) || [];
+  const playedIdx = beforeCands.findIndex((c) => c.move === m.vertex);
+  const playedRank = playedIdx >= 0 ? playedIdx : null;
+  const bestScore = numOf(beforeCands[0]?.scoreMean ?? beforeCands[0]?.scoreLead);
+  const candCount = bestScore == null ? null
+    : Math.max(0, beforeCands.filter((c) => Math.abs(numOf(c.scoreMean ?? c.scoreLead) - bestScore) <= 1).length - 1);
+  return {
+    no: i + 1,
+    color: mover,
+    x: m.x ?? null,
+    y: m.y ?? null,
+    pass: !!m.pass,
+    vertex: m.pass ? 'pass' : gtpVertex(m.x, m.y, size),
+    visits: info.visits || 0,
+    winrateLoss: round4(winrateLoss),
+    pointsLost: round4(pointsLostMean ?? pointsLost),
+    pointsLostLead: round4(pointsLost),
+    winrateBefore: round4(prevFromBlack),
+    winrateAfter: round4(fromBlack),
+    scoreLead: info.scoreLead ?? null,
+    scoreMean: info.scoreMean ?? null,
+    bestVertex: prevInfo.move || '',
+    bestPv: (prevInfo.pv || []).slice(0, 8).join(' '),
+    pv: (info.pv || []).slice(0, 10).join(' '),
+    phase: phaseOf(i + 1, total),
+    topMoves: JSON.stringify(topMoves),
+    playedRank,
+    candCount,
+    scoreStdev: info.scoreStdev ?? null,
+  };
+}
+
 async function analyzeLiveOne(engine, mover, { maxVisits, timeoutMs }) {
   const r = await engine.analyzeLive(mover, { maxVisits, timeoutMs, intervalCs: 2 });
   return { ...r.best, candidates: r.candidates };
@@ -145,7 +152,7 @@ function numOf(v) {
 }
 
 // KataGo 要求贴目为整数或半整数：3.75子=7.5目 等
-function normalizeKomi(k) {
+export function normalizeKomi(k) {
   return Math.max(0.5, Math.round((k ?? 7.5) * 2) / 2);
 }
 

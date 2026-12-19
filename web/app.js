@@ -331,10 +331,15 @@ function showBoard() {
   $('moveInfo').textContent = `第 ${curMove} / ${totalMoves} 手`;
   updateCandidatesPanel();
 }
-$('btnFirst').onclick = () => { curMove = 0; showBoard(); };
-$('btnPrev').onclick = () => { curMove = Math.max(0, curMove - 1); showBoard(); };
-$('btnNext').onclick = () => { curMove = Math.min(totalMoves, curMove + 1); showBoard(); };
-$('btnLast').onclick = () => { curMove = totalMoves; showBoard(); };
+// 焦点算力：切换手数时告知服务端当前盘面，优先深析该手
+function pushFocus() {
+  if (!jobId) return;
+  api(`/api/jobs/${jobId}/focus`, { method: 'PUT', body: JSON.stringify({ move: curMove }) }).catch(() => {});
+}
+$('btnFirst').onclick = () => { curMove = 0; showBoard(); pushFocus(); };
+$('btnPrev').onclick = () => { curMove = Math.max(0, curMove - 1); showBoard(); pushFocus(); };
+$('btnNext').onclick = () => { curMove = Math.min(totalMoves, curMove + 1); showBoard(); pushFocus(); };
+$('btnLast').onclick = () => { curMove = totalMoves; showBoard(); pushFocus(); };
 
 // ---------- 试下模式：点击盘面自由落子 ----------
 $('boardImg').onclick = enterTry;
@@ -415,6 +420,8 @@ async function pollJob(id) {
     refreshGames();
     return;
   }
+  // 分析进行中：刷新当前盘面（焦点深析与选点换位实时可见）
+  showBoard();
   setTimeout(() => pollJob(id), 2500);
 }
 

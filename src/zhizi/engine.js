@@ -162,6 +162,21 @@ export class ZhiziEngine {
     });
   }
 
+  // 流水线命令：不等待确认（由 flushAcks 统一校验）
+  cmdNoWait(text) {
+    const id = this._cmdId();
+    const ack = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('GTP 超时: ' + text)); }, 30000);
+      this.pending.set(id, {
+        resolve: (v) => { clearTimeout(timer); resolve(v); },
+        reject: (e) => { clearTimeout(timer); reject(e); },
+      });
+    });
+    this.socket.emit('stdin', `${id} ${text}\n`);
+    this._pendingAcks.push(ack);
+    return ack;
+  }
+
   // 落子 + 重启连续分析：一次发送两条命令（stdin 保序），只等待落子确认
   async playLive(text, nextMover, intervalCs = 2) {
     const id = this._cmdId();
@@ -188,9 +203,8 @@ export class ZhiziEngine {
 
   // 回退 n 手（每遍结束后回到初始局面），并复位分析流标记
   async undoNTimes(n) {
-    for (let i = 0; i < n; i++) {
-      await this.cmd('undo');
-    }
+    for (let i = 0; i < n; i++) this.cmdNoWait('undo');
+    await this.flushAcks();
     this._streaming = false;
   }
 

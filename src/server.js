@@ -6,14 +6,14 @@ import { dirname, join } from 'node:path';
 import { initDb, getDb, createUser, getUser, verifyPassword, createSession, sessionUser,
   setZhiziToken, getZhiziState, addGame, getGame, listGames, saveMoves, saveReport, getReport,
   setGameStatus, addProblem, rateProblem, listProblems, updateProblemMeta, deleteProblem, saveRechecks,
-  updateUserSettings, changePassword, userStats, createSet, listSets,
+  updateUserSettings, changePassword, userStats, createSet, listSets, updateMoveDeep,
   createGameSet, listGameSets, updateGameSet, deleteGame } from './db.js';
 import { extractGame } from './sgf.js';
 import { sendCode, fastLogin, balance as zhiziBalance } from './zhizi/rest.js';
-import { analyzeGame, recheckMoves, BudgetExceeded } from './analysis/engine-runner.js';
+import { analyzeGame, recheckMoves, BudgetExceeded, buildMoveRecord, normalizeKomi } from './analysis/engine-runner.js';
 import { buildReport, playerMetrics } from './analysis/report.js';
 import { generateProblems, needsValidation } from './problems/generator.js';
-import { renderSvg } from './board.js';
+import { renderSvg, gtpVertex } from './board.js';
 import { CATEGORIES, RANKS, TEMPLATES } from './problems/templates.js';
 import { checkStones } from './problems/verify.js';
 import { MiniBoard } from './problems/boardlogic.js';
@@ -68,7 +68,7 @@ async function drainQueue() {
     if (!zz || !zz.user_token) throw new Error('未登录智子：请先在「我的 / 智子」页用手机验证码登录');
     const game = getGame(job.gameId, user.id);
     const g = extractGame(game.sgf);
-    const moves = await analyzeGame({
+    const analysisP = analyzeGame({
       game: g,
       userToken: zz.user_token,
       tiers: job.tiers,
@@ -82,6 +82,10 @@ async function drainQueue() {
       collector: latest,
       signal: job.signal.signal,
     });
+    const focusP = focusLoop(job, g, latest);
+    const moves = await analysisP;
+    job.stopFocus = true;
+    await focusP;
     const saved = persist('analyzed');
     let report = saved ? saved.report : null;
     // 失误手高精度复查（默认开启；每盘最多 5 手 × 200 visits）
@@ -170,6 +174,65 @@ function startJob({ token, gameId, tiers, continuous, maxMoves, timeoutMs, maxBu
   queue.push(job);
   drainQueue();
   return job;
+}
+
+// 焦点算力：用户正查看的盘面单独深析（2000v×两侧），数秒内更新该手数据与选点；
+// 与后台多遍分析并行（独立引擎会话），互不干扰
+async function focusLoop(job, game, latest) {
+  let engine = null;
+  let replayIdx = 0;
+  let lastSeq = job.focusSeq || 0;
+  try {
+    while (!job.signal.signal.aborted && !job.stopFocus) {
+      await new Promise((r) => setTimeout(r, 400));
+      const seq = job.focusSeq || 0;
+      if (!seq || seq === lastSeq || job.focus == null) continue;
+      lastSeq = seq;
+      const N = Math.max(1, Math.min(Number(job.focus), game.moves.length));
+      try {
+        const user = sessionUser(job.token);
+        const zz = getZhiziState(user.id);
+        if (!engine) {
+          const { token, socketIOURL } = await fetchSocketToken(zz.user_token, buildArgs({ gpuType: job.gpuType }));
+          engine = await new ZhiziEngine({ token, socketIOURL }).connect();
+          await engine.syncPosition({ size: game.size, komi: normalizeKomi(game.komi), moves: [], setupB: game.setupB || [], setupW: game.setupW || [] });
+          replayIdx = 0;
+        }
+        const target = N - 1;
+        if (replayIdx > target) {
+          for (let i = 0; i < replayIdx - target; i++) await engine.cmd('undo');
+          replayIdx = target;
+        }
+        while (replayIdx < target) {
+          const mv = game.moves[replayIdx];
+          await engine.cmd(`play ${mv.color} ${mv.pass ? 'pass' : gtpVertex(mv.x, mv.y, game.size)}`);
+          replayIdx++;
+        }
+        // 深析：N-1 位置（mover 视角）→ 走第 N 手 → N 位置（nextMover 视角）
+        const mv = game.moves[N - 1];
+        const mover = mv.color;
+        const nextMover = mover === 'B' ? 'W' : 'B';
+        const beforeR = await engine.analyze(mover, { maxVisits: 2000, timeoutMs: 25000, intervalCs: 10 });
+        await engine.cmd(`play ${mover} ${mv.pass ? 'pass' : gtpVertex(mv.x, mv.y, game.size)}`);
+        replayIdx = N;
+        const afterR = await engine.analyze(nextMover, { maxVisits: 2000, timeoutMs: 25000, intervalCs: 10 });
+        const record = buildMoveRecord({
+          i: N - 1, m: mv, mover, nextMover,
+          prevInfo: { ...beforeR.best, candidates: beforeR.candidates },
+          info: { ...afterR.best, candidates: afterR.candidates },
+          total: game.moves.length, size: game.size,
+        });
+        latest[N - 1] = record;
+        updateMoveDeep(job.gameId, N, record);
+        console.log('[focus] 第', N, '手深析完成', afterR.best.visits, 'v');
+      } catch (e) {
+        // 焦点深析失败不中断主任务
+        console.log('[focus] 失败:', e.message || e);
+      }
+    }
+  } finally {
+    if (engine) await engine.close().catch(() => {});
+  }
 }
 
 function fail(status, msg) {
@@ -400,6 +463,16 @@ app.get('/api/jobs/:id', async (req) => {
   const job = jobs.get(req.params.id);
   if (!job) return fail(404, '任务不存在');
   return { status: job.status, progress: job.progress, error: job.error, report: job.report, partial: !!job.partial };
+});
+
+// 焦点算力：告知服务端用户当前正在查看第几手（该手获得优先深析）
+app.put('/api/jobs/:id/focus', async (req) => {
+  const job = jobs.get(String(req.params.id));
+  if (!job) return fail(404, '任务不存在');
+  const { move } = req.body || {};
+  job.focus = move == null ? null : Math.max(1, Number(move));
+  job.focusSeq = (job.focusSeq || 0) + 1;
+  return { ok: true, focus: job.focus };
 });
 
 app.post('/api/jobs/:id/stop', async (req) => {
