@@ -234,8 +234,9 @@ async function livePositionLoop(job, game, latest) {
     let candMap = new Map();
     engine.addInfoListener((info) => {
       if (info.move) {
-        const p = candMap.get(info.move);
-        if (!p || (info.visits ?? 0) >= (p.visits ?? 0)) candMap.set(info.move, info);
+        // 始终用最新一条 info 覆盖：order（当前排名）随持续计算不断变化，
+        // 旧排名若按 visits 保留会导致选点排序滞后、看起来「固定不变」
+        candMap.set(info.move, info);
       }
       if (info.order !== 0) return;
       const now = Date.now();

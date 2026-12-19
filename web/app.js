@@ -393,7 +393,8 @@ async function pushTryFocus() {
     const c = await api(`/api/jobs/${jobId}/try-candidates`).catch(() => null);
     if (c && c.list && c.list.length && tryBoard) tryBoard.setCandidates(c.list);
   }
-  for (let i = 0; i < 8 && tryBoard && tryPollGen === gen; i++) {
+  // 持续计算轮询：只要试下模式未结束，推荐选点持续刷新（换序/进出前十实时可见）
+  while (tryBoard && tryPollGen === gen) {
     await new Promise((r) => setTimeout(r, 800));
     if (!tryBoard || tryPollGen !== gen) return;
     const c = await api(`/api/jobs/${jobId}/try-candidates`).catch(() => null);
