@@ -233,6 +233,14 @@ export function updateMoveDeep(gameId, no, f) {
     f.scoreLead ?? null, f.scoreMean ?? null, f.scoreStdev ?? null, f.bestVertex ?? null, f.pv ?? null,
     f.topMoves ?? null, f.playedRank ?? null, f.candCount ?? null, gameId, no);
 }
+
+// 实时盘面会话回写：仅更新「该手之后局面」的分析字段（选点/分数），不动损失指标
+export function updateMoveView(gameId, no, f) {
+  getDb().prepare(`UPDATE moves SET visits = ?, score_lead = ?, score_mean = ?, score_stdev = ?, pv = ?, top_moves = ?
+    WHERE game_id = ? AND move_no = ?`).run(
+    f.visits ?? null, f.scoreLead ?? null, f.scoreMean ?? null, f.scoreStdev ?? null,
+    f.pv ?? null, f.topMoves ?? null, gameId, no);
+}
 export function getReport(gameId) {
   const r = getDb().prepare('SELECT * FROM reports WHERE game_id = ?').get(gameId);
   return r ? JSON.parse(r.json) : null;

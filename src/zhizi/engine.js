@@ -99,11 +99,12 @@ export class ZhiziEngine {
 
   // 连续分析：仅首次发送 kata-analyze；之后每次 play 后 KataGo 复用搜索树继续搜索，
   // 不 stop/start，等效精度显著高于冷启动，速度更快
-  async analyzeLive(mover, { intervalCs = 2, maxVisits = 50, timeoutMs = 8000 } = {}) {
+  async analyzeLive(mover, { intervalCs = 2, maxVisits = 50, timeoutMs = 8000, abortCheck = null } = {}) {
     let best = null;
     const candMap = new Map();
     if (!this._streaming) {
       this._streaming = true;
+      // 空闲时确认回执约 50ms（实测 cfg4）；分析进行中才慢，而进行中走 else 分支
       await this.cmd(`kata-analyze ${mover} ${intervalCs}`);
     } else {
       // 流水线落子后：先等落子确认（保证桥接器已处理 play），再等新根重启，
@@ -124,6 +125,7 @@ export class ZhiziEngine {
       const deadline = Date.now() + timeoutMs;
       await new Promise((resolve) => {
         const poll = () => {
+          if (abortCheck && abortCheck()) return resolve();
           if (Date.now() > deadline) return resolve();
           if (best && this._seq > marker) {
             const got = (best.visits ?? 0) >= maxVisits;
@@ -178,6 +180,7 @@ export class ZhiziEngine {
       });
     });
     this.socket.emit('stdin', `${id} ${text}\n`);
+    ack.catch(() => {});   // 流水命令失败不抛未处理拒绝，由 analyze 的确认作为屏障
     this._pendingAcks.push(ack);
     return ack;
   }
@@ -210,6 +213,11 @@ export class ZhiziEngine {
   async undoNTimes(n) {
     for (let i = 0; i < n; i++) this.cmdNoWait('undo');
     await this.flushAcks();
+    this._streaming = false;
+  }
+
+  // 外部直接落子/同步后调用：告知引擎分析流已中断，下次 analyzeLive 需重启
+  markStopped() {
     this._streaming = false;
   }
 

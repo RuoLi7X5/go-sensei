@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { initDb, getDb, createUser, getUser, verifyPassword, createSession, sessionUser,
   setZhiziToken, getZhiziState, addGame, getGame, listGames, saveMoves, saveReport, getReport,
   setGameStatus, addProblem, rateProblem, listProblems, updateProblemMeta, deleteProblem, saveRechecks,
-  updateUserSettings, changePassword, userStats, createSet, listSets, updateMoveDeep,
+  updateUserSettings, changePassword, userStats, createSet, listSets, updateMoveDeep, updateMoveView,
   createGameSet, listGameSets, updateGameSet, deleteGame } from './db.js';
 import { extractGame } from './sgf.js';
 import { sendCode, fastLogin, balance as zhiziBalance } from './zhizi/rest.js';
@@ -49,7 +49,7 @@ async function drainQueue() {
   job.progress = { done: 0, total: 0, phase: 'connect' };
   const latest = [];
   const persist = (status = 'partial') => {
-    const done = latest.filter(Boolean);
+    const done = latest.filter((r) => r && r.no != null);
     if (!done.length) return null;
     const u = sessionUser(job.token);
     const game = u ? getGame(job.gameId, u.id) : null;
@@ -83,7 +83,7 @@ async function drainQueue() {
       collector: latest,
       signal: job.signal.signal,
     });
-    const focusP = focusLoop(job, g, latest);
+    const focusP = livePositionLoop(job, g, latest);
     const moves = await analysisP;
     job.stopFocus = true;
     await focusP;
@@ -179,58 +179,160 @@ function startJob({ token, gameId, tiers, continuous, maxMoves, timeoutMs, maxBu
   return job;
 }
 
-// 焦点算力：用户正查看的盘面单独深析（2000v×两侧），数秒内更新该手数据与选点；
-// 与后台多遍分析并行（独立引擎会话），互不干扰
-async function focusLoop(job, game, latest) {
+// 实时盘面会话：分析期间常驻一路引擎，永续分析当前视角，位置变化只用增量命令。
+// 关键实测：桥接器在「分析进行中收到 play」时会自动停旧分析，play+kata-analyze
+// 流水化（playLive 模式）后 29ms 内出新 info；因此绝不要显式 stop。
+async function livePositionLoop(job, game, latest) {
   let engine = null;
-  let replayIdx = 0;
-  let lastSeq = job.focusSeq || 0;
+  let boardIdx = 0;        // 引擎当前在棋谱第几手之后
+  let mode = 'board';      // board | try
+  let trySnap = null;
+  let lastViewSeq = 0;
+  let curView = null;      // 引擎当前停驻的视角（回写用）
+  let curSeq = 0;          // 引擎当前分析对应的视角序号
+  let firstView = true;    // 首个视角用全等待模式（空闲时 45ms 且最可靠）
+  const connect = async () => {
+    const user = sessionUser(job.token);
+    const zz = getZhiziState(user.id);
+    const { token, socketIOURL } = await fetchSocketToken(zz.user_token, buildArgs({ gpuType: job.gpuType }));
+    engine = await new ZhiziEngine({ token, socketIOURL }).connect();
+    await engine.syncPosition({ size: game.size, komi: normalizeKomi(game.komi), moves: [], setupB: game.setupB || [], setupW: game.setupW || [] });
+    boardIdx = 0;
+    mode = 'board';
+    trySnap = null;
+  };
+  const boardStonesAt = (n) => {
+    let mb = new MiniBoard(game.size, [...(game.setupB || []).map((s) => ({ ...s, c: 'B' })), ...(game.setupW || []).map((s) => ({ ...s, c: 'W' }))]);
+    for (let i = 0; i < n && i < game.moves.length; i++) {
+      const m = game.moves[i];
+      if (!m.pass) {
+        const r = mb.play(m.color, m.x, m.y);
+        if (r.ok) mb = r.board;
+      }
+    }
+    return mb.stones();
+  };
+  const sameStones = (a, b) => a.length === b.length && a.every((s) => b.some((p) => p.x === s.x && p.y === s.y && p.c === s.c));
   try {
+    await connect().catch((e) => console.log('[live] 连接失败:', e.message || e));
+    if (!engine) return;
+    // 常驻监听：分析永续，候选与当前手数据持续刷新（节流 300ms）
+    let lastPush = 0;
+    let candMap = new Map();
+    engine.addInfoListener((info) => {
+      if (info.move) {
+        const p = candMap.get(info.move);
+        if (!p || (info.visits ?? 0) >= (p.visits ?? 0)) candMap.set(info.move, info);
+      }
+      if (info.order !== 0) return;
+      const now = Date.now();
+      if (now - lastPush < 300) return;
+      lastPush = now;
+      const cands = [...candMap.values()].sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
+      job.liveCandidates = { list: formatCands(cands, game.size), ts: now, latency: 0, seq: curSeq };
+      const v = curView;
+      if (v && v.kind === 'board' && boardIdx >= 1 && latest[boardIdx - 1]) {
+        const no = boardIdx;
+        const rec = { ...latest[no - 1] };
+        rec.visits = info.visits;
+        rec.scoreLead = info.scoreLead ?? null;
+        rec.scoreMean = info.scoreMean ?? null;
+        rec.scoreStdev = info.scoreStdev ?? null;
+        rec.pv = (info.pv || []).slice(0, 10).join(' ');
+        latest[no - 1] = rec;
+        updateMoveView(job.gameId, no, rec);
+      }
+    });
     while (!job.signal.signal.aborted && !job.stopFocus) {
-      await new Promise((r) => setTimeout(r, 400));
-      const seq = job.focusSeq || 0;
-      if (!seq || seq === lastSeq || job.focus == null) continue;
-      lastSeq = seq;
-      const N = Math.max(1, Math.min(Number(job.focus), game.moves.length));
+      await new Promise((r) => setTimeout(r, 100));
+      const vs = job.liveViewSeq || 0;
+      if (!vs || vs === lastViewSeq || !job.liveView) continue;
+      lastViewSeq = vs;
+      const view = job.liveView;
+      const t0 = Date.now();
       try {
-        const user = sessionUser(job.token);
-        const zz = getZhiziState(user.id);
-        if (!engine) {
-          const { token, socketIOURL } = await fetchSocketToken(zz.user_token, buildArgs({ gpuType: job.gpuType }));
-          engine = await new ZhiziEngine({ token, socketIOURL }).connect();
-          await engine.syncPosition({ size: game.size, komi: normalizeKomi(game.komi), moves: [], setupB: game.setupB || [], setupW: game.setupW || [] });
-          replayIdx = 0;
+        let next = 'B';
+        const cmds = [];
+        if (view.kind === 'board') {
+          const N = Math.max(0, Math.min(Number(view.move || 0), game.moves.length));
+          if (mode === 'try' && trySnap) {
+            if (boardIdx != null) {
+              const extra = trySnap.length - boardStonesAt(boardIdx).length;
+              for (let i = 0; i < Math.max(0, extra); i++) cmds.push('undo');
+            }
+            trySnap = null;
+            mode = 'board';
+          }
+          if (boardIdx == null) {
+            cmds.push('clear_board');
+            for (let i = 0; i < N; i++) {
+              const mv = game.moves[i];
+              cmds.push(`play ${mv.color} ${mv.pass ? 'pass' : gtpVertex(mv.x, mv.y, game.size)}`);
+            }
+            boardIdx = N;
+          } else {
+            while (boardIdx > N) { cmds.push('undo'); boardIdx--; }
+            while (boardIdx < N) {
+              const mv = game.moves[boardIdx];
+              cmds.push(`play ${mv.color} ${mv.pass ? 'pass' : gtpVertex(mv.x, mv.y, game.size)}`);
+              boardIdx++;
+            }
+          }
+          const nm = N < game.moves.length ? game.moves[N].color : null;
+          next = nm ? (nm === 'B' ? 'W' : 'B') : (N % 2 === 0 ? 'B' : 'W');
+        } else {
+          const stones = Array.isArray(view.stones) ? view.stones : [];
+          next = view.next === 'W' ? 'W' : 'B';
+          if (mode === 'board') {
+            if (!sameStones(stones, boardStonesAt(boardIdx))) {
+              cmds.push('clear_board');
+              for (const s of stones) cmds.push(`play ${s.c} ${gtpVertex(s.x, s.y, game.size)}`);
+              boardIdx = null;
+            }
+            trySnap = stones.map((s) => ({ ...s }));
+            mode = 'try';
+          } else if (trySnap && stones.length === trySnap.length + 1) {
+            const diff = stones.filter((s) => !trySnap.some((p) => p.x === s.x && p.y === s.y && p.c === s.c));
+            if (diff.length === 1) {
+              cmds.push(`play ${diff[0].c} ${gtpVertex(diff[0].x, diff[0].y, game.size)}`);
+              trySnap = stones.map((s) => ({ ...s }));
+            } else {
+              cmds.push('clear_board');
+              for (const s of stones) cmds.push(`play ${s.c} ${gtpVertex(s.x, s.y, game.size)}`);
+              trySnap = stones.map((s) => ({ ...s }));
+            }
+          } else {
+            cmds.push('clear_board');
+            for (const s of stones) cmds.push(`play ${s.c} ${gtpVertex(s.x, s.y, game.size)}`);
+            trySnap = stones.map((s) => ({ ...s }));
+          }
         }
-        const target = N - 1;
-        if (replayIdx > target) {
-          for (let i = 0; i < replayIdx - target; i++) await engine.cmd('undo');
-          replayIdx = target;
+        curView = view;
+        curSeq = vs;
+        candMap.clear();
+        // 前 N-1 条流水化；最后一条 + 重启分析（playLive 模式，29ms 级）
+        if (firstView) {
+          // 首视角：引擎空闲，全等待模式最稳（cfg4 实测 45ms）
+          for (const c of cmds) await engine.cmd(c);
+          await engine.cmd(`kata-analyze ${next} 2`);
+          firstView = false;
+        } else {
+          for (let i = 0; i + 1 < cmds.length; i++) engine.cmdNoWait(cmds[i]);
+          if (cmds.length > 0) {
+            const lastCmd = cmds[cmds.length - 1];
+            if (lastCmd === 'undo' || lastCmd === 'clear_board') {
+              engine.cmdNoWait(lastCmd);
+              engine.cmdNoWait(`kata-analyze ${next} 2`);
+            } else {
+              engine.playLive(lastCmd, next).catch(() => {});
+            }
+          } else {
+            // 局面未变：分析仍在原局面运行，无需重启
+          }
         }
-        while (replayIdx < target) {
-          const mv = game.moves[replayIdx];
-          await engine.cmd(`play ${mv.color} ${mv.pass ? 'pass' : gtpVertex(mv.x, mv.y, game.size)}`);
-          replayIdx++;
-        }
-        // 深析：N-1 位置（mover 视角）→ 走第 N 手 → N 位置（nextMover 视角）
-        const mv = game.moves[N - 1];
-        const mover = mv.color;
-        const nextMover = mover === 'B' ? 'W' : 'B';
-        const beforeR = await engine.analyze(mover, { maxVisits: 2000, timeoutMs: 25000, intervalCs: 10 });
-        await engine.cmd(`play ${mover} ${mv.pass ? 'pass' : gtpVertex(mv.x, mv.y, game.size)}`);
-        replayIdx = N;
-        const afterR = await engine.analyze(nextMover, { maxVisits: 2000, timeoutMs: 25000, intervalCs: 10 });
-        const record = buildMoveRecord({
-          i: N - 1, m: mv, mover, nextMover,
-          prevInfo: { ...beforeR.best, candidates: beforeR.candidates },
-          info: { ...afterR.best, candidates: afterR.candidates },
-          total: game.moves.length, size: game.size,
-        });
-        latest[N - 1] = record;
-        updateMoveDeep(job.gameId, N, record);
-        console.log('[focus] 第', N, '手深析完成', afterR.best.visits, 'v');
+        job.liveViewLatency = Date.now() - t0;
       } catch (e) {
-        // 焦点深析失败不中断主任务
-        console.log('[focus] 失败:', e.message || e);
+        console.log('[live] 失败:', e.message || e);
       }
     }
   } finally {
@@ -242,6 +344,18 @@ function fail(status, msg) {
   const e = new Error(msg);
   e.statusCode = status;
   throw e;
+}
+
+// 候选列表转棋盘坐标（试下/焦点推荐共用）
+function formatCands(cands, size) {
+  if (!Array.isArray(cands)) return [];
+  const tops = cands.slice(0, 10);
+  const onlyMove = tops[0] && tops[1] && ((tops[0].winrate ?? 0) - (tops[1].winrate ?? 0)) * 100 >= 80;
+  if (onlyMove) return [];
+  return tops.map((c) => {
+    const [x, y] = gtpToXY(c.move, size);
+    return { x, y, winrate: c.winrate, order: c.order ?? 0 };
+  }).filter((c) => c.x != null);
 }
 function requireUser(req) {
   const auth = req.headers.authorization || '';
@@ -479,9 +593,32 @@ app.put('/api/jobs/:id/focus', async (req) => {
   const job = jobs.get(String(req.params.id));
   if (!job) return fail(404, '任务不存在');
   const { move } = req.body || {};
-  job.focus = move == null ? null : Math.max(1, Number(move));
-  job.focusSeq = (job.focusSeq || 0) + 1;
-  return { ok: true, focus: job.focus };
+  const m = Math.max(0, Number(move) || 0);
+  if (job.liveView && job.liveView.kind === 'board' && job.liveView.move === m) return { ok: true, unchanged: true };
+  job.liveView = { kind: 'board', move: m };
+  job.liveViewSeq = (job.liveViewSeq || 0) + 1;
+  return { ok: true, move: m, seq: job.liveViewSeq };
+});
+
+// 试下盘面焦点：告知服务端试下局面（stones + 下一手方），实时返回推荐选点
+app.put('/api/jobs/:id/try', async (req) => {
+  const job = jobs.get(String(req.params.id));
+  if (!job) return fail(404, '任务不存在');
+  const { stones, next } = req.body || {};
+  job.liveView = { kind: 'try', stones: Array.isArray(stones) ? stones : [], next: next === 'W' ? 'W' : 'B' };
+  job.liveViewSeq = (job.liveViewSeq || 0) + 1;
+  return { ok: true, seq: job.liveViewSeq };
+});
+
+app.get('/api/jobs/:id/try-candidates', async (req) => {
+  const job = jobs.get(String(req.params.id));
+  if (!job) return fail(404, '任务不存在');
+  return {
+    list: (job.liveCandidates && job.liveCandidates.list) || [],
+    ts: (job.liveCandidates && job.liveCandidates.ts) || 0,
+    latency: (job.liveCandidates && job.liveCandidates.latency) || 0,
+    seq: (job.liveCandidates && job.liveCandidates.seq) || 0,
+  };
 });
 
 app.post('/api/jobs/:id/stop', async (req) => {
@@ -554,13 +691,17 @@ app.get('/api/games/:id/stones', async (req) => {
   if (!game) return fail(404, '棋谱不存在');
   const g = extractGame(game.sgf);
   const n = Math.max(0, Math.min(g.moves.length, Number(req.query.move ?? g.moves.length)));
-  const stones = [...g.setupB.map((s) => ({ ...s, c: 'B' })), ...g.setupW.map((s) => ({ ...s, c: 'W' }))];
+  let mb = new MiniBoard(g.size, [...g.setupB.map((s) => ({ ...s, c: 'B' })), ...g.setupW.map((s) => ({ ...s, c: 'W' }))]);
   for (let i = 0; i < n; i++) {
     const m = g.moves[i];
-    if (!m.pass) stones.push({ x: m.x, y: m.y, c: m.color });
+    if (!m.pass) {
+      const r = mb.play(m.color, m.x, m.y);
+      if (r.ok) mb = r.board;
+    }
   }
+  const stones = mb.stones();
   const last = n > 0 && !g.moves[n - 1].pass ? { x: g.moves[n - 1].x, y: g.moves[n - 1].y } : null;
-  return { size: g.size, stones, last };
+  return { size: g.size, stones, last, moveCount: n };
 });
 
 app.get('/api/growth.svg', async (req, reply) => {

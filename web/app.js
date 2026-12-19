@@ -330,6 +330,7 @@ function showBoard() {
   $('boardImg').src = `/api/games/${curGame}/board.svg?move=${curMove}&auth=${encodeURIComponent(token)}&stone=${meStone}`;
   $('moveInfo').textContent = `第 ${curMove} / ${totalMoves} 手`;
   updateCandidatesPanel();
+  if (jobId && !tryBoard) pushFocus();
 }
 // 焦点算力：切换手数时告知服务端当前盘面，优先深析该手
 function pushFocus() {
@@ -341,14 +342,22 @@ $('btnPrev').onclick = () => { curMove = Math.max(0, curMove - 1); showBoard(); 
 $('btnNext').onclick = () => { curMove = Math.min(totalMoves, curMove + 1); showBoard(); pushFocus(); };
 $('btnLast').onclick = () => { curMove = totalMoves; showBoard(); pushFocus(); };
 
-// ---------- 试下模式：点击盘面自由落子 ----------
-$('boardImg').onclick = enterTry;
-async function enterTry() {
+// ---------- 试下模式：点击盘面立即落子 ----------
+let tryPollGen = 0;
+$('boardImg').onclick = (e) => {
+  if (!curGame || tryBoard) return;
+  const rect = $('boardImg').getBoundingClientRect();
+  const gx = Math.floor((e.clientX - rect.left) / rect.width * 19);
+  const gy = Math.floor((e.clientY - rect.top) / rect.height * 19);
+  if (gx < 0 || gy < 0 || gx > 18 || gy > 18) return;
+  enterTryAt(gx, gy);   // 点击即落子（进入试下 + 第一步一次完成）
+};
+async function enterTryAt(gx, gy) {
   if (!curGame) return;
   try {
     tryEntryMove = curMove;
     const pos = await api(`/api/games/${curGame}/stones?move=${curMove}`);
-    tryColor = 'B';
+    tryColor = pos.moveCount % 2 === 0 ? 'B' : 'W';   // 跟随实际轮次
     tryRules = new GoRules(pos.size, pos.stones);
     $('boardImg').classList.add('hidden');
     $('moveBar').classList.add('hidden');
@@ -358,19 +367,41 @@ async function enterTry() {
     $('boardWrap').appendChild(div);
     tryBoard = createBoard(div, {
       size: pos.size, stones: pos.stones, last: pos.last, theme: meBoard, crop: false,
-      onPlace: (x, y) => {
-        const r = tryRules.play(tryColor, x, y);
-        if (!r.ok) { toast(r.msg); return; }
-        tryRules = r.board;
-        tryBoard.setStones(tryRules.stones(), { x, y });
-        tryColor = tryColor === 'B' ? 'W' : 'B';
-        $('tryHint').textContent = '轮到' + (tryColor === 'B' ? '黑方' : '白方');
-      },
+      onPlace: placeTry,
     });
-    $('tryHint').textContent = '轮到黑方';
+    $('tryHint').textContent = '轮到' + (tryColor === 'B' ? '黑方' : '白方');
+    placeTry(gx, gy);
   } catch (e) { alert(e.message); }
 }
+function placeTry(x, y) {
+  const r = tryRules.play(tryColor, x, y);
+  if (!r.ok) { toast(r.msg); return; }
+  tryRules = r.board;
+  tryBoard.setStones(tryRules.stones(), { x, y });
+  tryColor = tryColor === 'B' ? 'W' : 'B';
+  $('tryHint').textContent = '轮到' + (tryColor === 'B' ? '黑方' : '白方');
+  pushTryFocus();
+}
+async function pushTryFocus() {
+  if (!jobId || !tryRules) return;
+  const gen = ++tryPollGen;
+  api(`/api/jobs/${jobId}/try`, { method: 'PUT', body: JSON.stringify({ stones: tryRules.stones(), next: tryColor }) }).catch(() => {});
+  // 快帧轮询（150ms）→ 空闲加深轮询（800ms）
+  for (let i = 0; i < 10 && tryBoard && tryPollGen === gen; i++) {
+    await new Promise((r) => setTimeout(r, 150));
+    if (!tryBoard || tryPollGen !== gen) return;
+    const c = await api(`/api/jobs/${jobId}/try-candidates`).catch(() => null);
+    if (c && c.list && c.list.length && tryBoard) tryBoard.setCandidates(c.list);
+  }
+  for (let i = 0; i < 8 && tryBoard && tryPollGen === gen; i++) {
+    await new Promise((r) => setTimeout(r, 800));
+    if (!tryBoard || tryPollGen !== gen) return;
+    const c = await api(`/api/jobs/${jobId}/try-candidates`).catch(() => null);
+    if (c && c.list && c.list.length && tryBoard) tryBoard.setCandidates(c.list);
+  }
+}
 $('btnEndTry').onclick = () => {
+  tryPollGen++;
   const d = $('tryBoardDiv');
   if (d) d.remove();
   tryBoard = null;
@@ -422,7 +453,7 @@ async function pollJob(id) {
   }
   // 分析进行中：刷新当前盘面（焦点深析与选点换位实时可见）
   showBoard();
-  setTimeout(() => pollJob(id), 2500);
+  setTimeout(() => pollJob(id), 1200);
 }
 
 function renderReport(rp, status) {

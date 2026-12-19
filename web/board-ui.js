@@ -92,8 +92,9 @@ export class GoRules {
 export function createBoard(container, { size = 19, stones = [], theme = 'classic', onPlace = null, crop = true, px = 480 } = {}) {
   const T = THEMES[theme] || THEMES.classic;
   const grid = new Map(); // "x,y" -> 'B'|'W'
-  let ox = 0, oy = 0, n = size;
-  let last = null;
+   let ox = 0, oy = 0, n = size;
+   let last = null;
+   let cands = [];
 
   const setStones = (list, lastMove = null) => {
     grid.clear();
@@ -111,6 +112,12 @@ export function createBoard(container, { size = 19, stones = [], theme = 'classi
       ox = 0; oy = 0; n = size;
     }
     last = lastMove;
+    render();
+  };
+
+  // 推荐选点覆盖（与主棋盘同口径：1选天蓝、差≤10点中绿、其余浅绿；右上角序号）
+  const setCandidates = (list) => {
+    cands = Array.isArray(list) ? list : [];
     render();
   };
 
@@ -145,6 +152,16 @@ export function createBoard(container, { size = 19, stones = [], theme = 'classi
         out += `<circle cx="${X(x)}" cy="${Y(y)}" r="${r * 0.3}" fill="none" stroke="${c === 'B' ? '#fff' : '#000'}" stroke-width="1.5"/>`;
       }
     }
+    if (cands.length > 0) {
+      const topWr = cands[0].winrate ?? 0;
+      for (const c of cands) {
+        if (c.x < ox || c.y < oy || c.x >= ox + n || c.y >= oy + n) continue;
+        const col = c.order === 0 ? '#1e90d4'
+          : ((topWr - (c.winrate ?? 0)) * 100 <= 10 ? '#2f9e44' : '#a8e063');
+        out += `<circle cx="${X(c.x)}" cy="${Y(c.y)}" r="${r * 0.98}" fill="${col}" fill-opacity="0.9"/>`;
+        out += `<text x="${X(c.x) + r * 0.5}" y="${Y(c.y) - r * 0.5 + r * 0.14}" font-size="${cell * 0.32}" text-anchor="middle" font-weight="bold" fill="#111111" stroke="#ffffff" stroke-width="0.8" paint-order="stroke">${(c.order ?? 0) + 1}</text>`;
+      }
+    }
     out += '</svg>';
     container.innerHTML = out;
     const svg = container.querySelector('svg');
@@ -173,5 +190,5 @@ export function createBoard(container, { size = 19, stones = [], theme = 'classi
   });
 
   setStones(stones);
-  return { setStones, place, stonesList, render };
+  return { setStones, place, stonesList, render, setCandidates };
 }
