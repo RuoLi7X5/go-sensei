@@ -103,8 +103,14 @@ export function playerMetrics(list) {
   const clamped = withLoss.map((m) => Math.min(10, Math.max(0, m.pointsLost)));
   const avgClamped = clamped.length ? clamped.reduce((a, b) => a + b, 0) / clamped.length : null;
   const agreement = avgClamped != null ? Math.max(0, Math.min(100, Math.round(100 * (1 - avgClamped / 10)))) : null;
-  // 复杂度：该方每手面对的候选数量（与最优解相差 3 目内的候选平均数），数值越大局面分支越多
-  const difficulty = candAvg != null ? Math.round(candAvg * 10) / 10 : null;
+  // 复杂度（社区口径）：KataGo scoreStdev（得分不确定性）均值——日本 2024 学会论文与
+  // KataGo 官方分析引擎采用的复杂度指标；局面越复杂越未定型，stdev 越大。
+  // 旧分析无 stdev 数据时退化为 1 目内候选数。
+  const stdevs = list.filter((m) => m.scoreStdev != null).map((m) => m.scoreStdev);
+  const stdevAvg = stdevs.length ? stdevs.reduce((a, b) => a + b, 0) / stdevs.length : null;
+  // 归一化 0-10：原始 scoreStdev 单位是分（开局通常 50-90 分，收官降至个位数）
+  const difficulty = stdevAvg != null ? Math.round(Math.min(10, stdevAvg / 10) * 10) / 10
+    : (candAvg != null ? Math.round(candAvg * 10) / 10 : null);
   return {
     moves: n,
     avgPointsLost: avgLoss != null ? round2(avgLoss) : null,

@@ -473,7 +473,7 @@ app.get('/api/games/:id/moves', async (req) => {
   return rows.map((m) => ({
     no: m.move_no, color: m.color, vertex: m.vertex, phase: m.phase,
     pointsLost: m.points_lost, bestVertex: m.best_vertex, playedRank: m.played_rank,
-    candCount: m.cand_count,
+    candCount: m.cand_count, scoreStdev: m.score_stdev,
     topMoves: m.top_moves ? safeParse(m.top_moves) : null,
     verifiedLoss: m.verified_loss, verifiedBest: m.verified_best,
   }));
@@ -490,7 +490,7 @@ app.get('/api/games/:id/table', async (req) => {
   const rows = getDb().prepare('SELECT * FROM moves WHERE game_id = ? ORDER BY move_no').all(game.id);
   const inRange = rows.filter((m) => m.move_no >= from && m.move_no <= to)
     .map((m) => ({ ...m, no: m.move_no, color: m.color, vertex: m.vertex, phase: m.phase,
-      pointsLost: m.points_lost, bestVertex: m.best_vertex, playedRank: m.played_rank, candCount: m.cand_count }));
+      pointsLost: m.points_lost, bestVertex: m.best_vertex, playedRank: m.played_rank, candCount: m.cand_count, scoreStdev: m.score_stdev }));
   return {
     from, to,
     black: playerMetrics(inRange.filter((m) => m.color === 'B')),

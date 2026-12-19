@@ -491,7 +491,7 @@ async function applyRangeTable() {
       <td>${p.avgPointsLost ?? '—'}</td>
       <td>${p.top1Rate != null ? Math.round(p.top1Rate * 100) + '%' : '—'}</td>
       <td>${p.top3Rate != null ? Math.round(p.top3Rate * 100) + '%' : '—'}</td>
-      <td>${p.difficulty != null ? p.difficulty + ' <span class="qmark" onclick="showTip(event, \'复杂度 = 该棋手每手面对的候选着法平均数量（与最优解相差 1 目以内的候选数）。数值越大说明局面分支越多、越难抉择；与段位评分（平均目损）是两个不同维度。\')">❓</span>' : '—'}</td>
+      <td>${p.difficulty != null ? p.difficulty + ' <span class="qmark" onclick="showTip(event, \'复杂度（社区口径，0-10 分）= KataGo 每手分析的 scoreStdev（得分标准差，单位分）均值归一化：开局通常 5-9 分，收官 1-3 分。局面越复杂越未定型，AI 对各分支得分分歧越大，分数越高。参考日本 2024 学会论文与 KataGo 官方分析引擎的复杂度指标；与段位评分（平均目损）是两个不同维度。\')">❓</span>' : '—'}</td>
       <td><span class="badge">${p.rank}</span></td>
     </tr>`;
   $('dataTable').innerHTML = `

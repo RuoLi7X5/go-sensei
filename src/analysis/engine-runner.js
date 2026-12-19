@@ -88,6 +88,7 @@ export async function analyzeGame({
         topMoves: JSON.stringify(topMoves),
         playedRank,
         candCount,
+        scoreStdev: info.scoreStdev ?? null,
       });
       if (collector) collector.push(results[results.length - 1]);
       prevFromBlack = fromBlack;
