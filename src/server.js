@@ -57,6 +57,7 @@ async function drainQueue() {
     const g = extractGame(game.sgf);
     saveMoves(game.id, done);
     const report = buildReport({ ...g, id: game.id, black: g.black, white: g.white, result: g.result, size: g.size, komi: g.komi }, done);
+    report.savedAt = Date.now();
     saveReport(game.id, report);
     setGameStatus(game.id, status);
     job.report = report;
@@ -112,6 +113,7 @@ async function drainQueue() {
           }
         }
         report = buildReport({ ...g, id: game.id, black: g.black, white: g.white, result: g.result, size: g.size, komi: g.komi }, moves);
+        report.savedAt = Date.now();
         job.progress = { done: targets.length, total: targets.length, phase: 'recheck' };
       }
     }
@@ -152,6 +154,7 @@ async function drainQueue() {
             if (v) { m.verifiedLoss = v.verifiedLoss; m.verifiedBest = v.bestVertex; m.verifiedPv = v.bestPv; }
           }
           const rep2 = buildReport({ ...saved.g, id: job.gameId, black: saved.g.black, white: saved.g.white, result: saved.g.result, size: saved.g.size, komi: saved.g.komi }, saved.moves);
+          rep2.savedAt = Date.now();
           saveReport(job.gameId, rep2);
           job.report = rep2;
         }
@@ -435,6 +438,12 @@ app.post('/api/games/:id/analyze', async (req) => {
   const user = requireUser(req);
   const game = getGame(Number(req.params.id), user.id);
   if (!game) return fail(404, '棋谱不存在');
+  // 同棋谱已有进行中任务：直接复用（避免排队与重复计费）
+  for (const j of jobs.values()) {
+    if (j.gameId === game.id && (j.status === 'queued' || j.status === 'running')) {
+      return { jobId: j.id, joined: true };
+    }
+  }
   const { mode = 'std', maxVisits = null, maxMoves = null, timeoutMs = 8000, maxBudgetYuan = null, gpuType = '1x', recheck = true } = req.body || {};
   // 多遍推进档位：快速=预览20+800；标准=+4500；深度=+8000 后持续加深（不设上限）
   const MODES = {
@@ -462,7 +471,7 @@ app.post('/api/games/:id/analyze', async (req) => {
 app.get('/api/jobs/:id', async (req) => {
   const job = jobs.get(req.params.id);
   if (!job) return fail(404, '任务不存在');
-  return { status: job.status, progress: job.progress, error: job.error, report: job.report, partial: !!job.partial };
+  return { status: job.status, progress: job.progress, error: job.error, report: job.report, partial: !!job.partial, queuePos: queue.indexOf(job) };
 });
 
 // 焦点算力：告知服务端用户当前正在查看第几手（该手获得优先深析）

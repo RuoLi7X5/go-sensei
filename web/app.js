@@ -404,7 +404,7 @@ async function pollJob(id) {
   const j = await api(`/api/jobs/${id}`);
   if (j.status === 'stopping') { setAnalyzeBtn(true); }
   const stTxt = {
-    queued: '排队中…',
+    queued: j.queuePos >= 0 ? '排队中（前面还有 ' + j.queuePos + ' 个任务）…' : '排队中…',
     running: j.progress.phase === 'connect' ? '正在连接智子引擎（约 5-10 秒）…'
       : j.progress.phase === 'recheck' ? '高精度复查失误手中…'
       : '分析中',
@@ -446,6 +446,7 @@ function renderReport(rp, status) {
   const sug = (rp.suggestions || []).map((s) => `<li><b>${s.title}</b>：${s.reason}</li>`).join('');
   $('reportBody').innerHTML = `
     ${status === 'partial' ? `<div class="report-note">⚠ 部分分析：该盘分析曾被中途停止（手动停止或预算到限），以下基于已完成的 ${rp.game.analyzed} / ${rp.game.moves} 手。重新点「开始分析」可补全。</div>` : ''}
+    ${rp.savedAt ? `<div class="muted" style="font-size:12px">分析数据更新于 ${new Date(rp.savedAt).toLocaleString('zh-CN', { hour12: false })}</div>` : ''}
     <h3>对局数据</h3>
     <div class="row">
       <select id="rangeSel">

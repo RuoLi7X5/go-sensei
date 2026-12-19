@@ -105,6 +105,11 @@ export class ZhiziEngine {
     if (!this._streaming) {
       this._streaming = true;
       await this.cmd(`kata-analyze ${mover} ${intervalCs}`);
+    } else {
+      // 流水线落子后：先等落子确认（保证桥接器已处理 play），再等新根重启，
+      // 避免捕获旧盘面的残留 info（旧根访问量高会立刻满足等待条件 → 选点错位）
+      await this.flushAcks();
+      await new Promise((r) => setTimeout(r, 80));
     }
     const marker = this._seq;
     const handler = (info) => {
