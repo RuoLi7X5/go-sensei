@@ -344,6 +344,13 @@ export function deleteGame(id, userId) {
   getDb().prepare('DELETE FROM reports WHERE game_id = ?').run(id);
   return getDb().prepare('DELETE FROM games WHERE id = ?').run(id).changes;
 }
+
+// 清空分析数据（重新分析前）
+export function clearAnalysis(gameId) {
+  getDb().prepare('DELETE FROM moves WHERE game_id = ?').run(gameId);
+  getDb().prepare('DELETE FROM reports WHERE game_id = ?').run(gameId);
+  getDb().prepare("UPDATE games SET status = 'imported' WHERE id = ?").run(gameId);
+}
 export function listSets(userId) {
   return getDb().prepare(`
     SELECT s.*, (SELECT COUNT(*) FROM problems p WHERE p.set_id = s.id AND p.user_id = s.user_id) AS cnt

@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { initDb, getDb, createUser, getUser, verifyPassword, createSession, sessionUser,
   setZhiziToken, getZhiziState, addGame, getGame, listGames, saveMoves, saveReport, getReport,
   setGameStatus, addProblem, rateProblem, listProblems, updateProblemMeta, deleteProblem, saveRechecks,
-  updateUserSettings, changePassword, userStats, createSet, listSets, updateMoveDeep, updateMoveView,
+  updateUserSettings, changePassword, userStats, createSet, listSets, updateMoveDeep, updateMoveView, clearAnalysis,
   createGameSet, listGameSets, updateGameSet, deleteGame } from './db.js';
 import { extractGame } from './sgf.js';
 import { sendCode, fastLogin, balance as zhiziBalance } from './zhizi/rest.js';
@@ -123,8 +123,8 @@ async function drainQueue() {
     job.report = report;
   } catch (e) {
     // 停止/预算/错误：保留已完成各遍的数据
-    const saved = persist('partial');
-    if (job.signal.aborted) {
+    const saved = job.replaced ? null : persist('partial');
+    if (job.signal.signal.aborted) {
       job.status = 'stopped';
       job.error = '已手动停止（保留当前深度数据）';
       if (saved) setGameStatus(job.gameId, 'analyzed');
@@ -133,7 +133,8 @@ async function drainQueue() {
       job.error = e.message || String(e);
     }
     // 停止时也对最新失误做复查
-    if (saved && job.recheck !== false && saved.report && saved.report.mistakes.length > 0) {
+    // 手动停止时不做复查（立即结束）；预算/错误时才补做
+    if (!job.signal.signal.aborted && saved && job.recheck !== false && saved.report && saved.report.mistakes.length > 0) {
       try {
         const u2 = sessionUser(job.token);
         const zz2 = getZhiziState(u2.id);
@@ -565,12 +566,16 @@ app.post('/api/games/:id/analyze', async (req) => {
   const user = requireUser(req);
   const game = getGame(Number(req.params.id), user.id);
   if (!game) return fail(404, '棋谱不存在');
-  // 同棋谱已有进行中任务：直接复用（避免排队与重复计费）
+  // 同棋谱已有进行中任务：替换为新任务（清空旧数据重新计算）
   for (const j of jobs.values()) {
     if (j.gameId === game.id && (j.status === 'queued' || j.status === 'running')) {
-      return { jobId: j.id, joined: true };
+      j.replaced = true;
+      j.signal.abort();
+      const qi = queue.indexOf(j);
+      if (qi >= 0) queue.splice(qi, 1);
     }
   }
+  clearAnalysis(game.id);
   const { mode = 'std', maxVisits = null, maxMoves = null, timeoutMs = 8000, maxBudgetYuan = null, gpuType = '1x', recheck = true } = req.body || {};
   // 多遍推进档位：快速=预览20+800；标准=+4500；深度=+8000 后持续加深（不设上限）
   const MODES = {
@@ -672,18 +677,34 @@ app.get('/api/games/:id/board.svg', async (req, reply) => {
   const last = n > 0 && !g.moves[n - 1].pass ? { x: g.moves[n - 1].x, y: g.moves[n - 1].y } : null;
   // 前 10 选覆盖（实时选点推荐）：取自该手分析结果，仅落在空点上
   let candidates = [];
-  const row = getDb().prepare('SELECT top_moves FROM moves WHERE game_id = ? AND move_no = ?').get(game.id, n);
-  if (row && row.top_moves) {
-    const tops = filterCandidates(safeParse(row.top_moves));
-    const onlyMove = tops[0] && tops[1] && ((tops[0].winrate ?? 0) - (tops[1].winrate ?? 0)) * 100 >= 80;
-    if (!onlyMove) {
-      const occupied = new Set(stones.map((s) => `${s.x},${s.y}`));
-      const filtered = tops.slice(0, 10).map((c) => {
-        const [x, y] = gtpToXY(c.move, g.size);
-        return { x, y, winrate: c.winrate };
-      }).filter((c) => c.x != null && !occupied.has(`${c.x},${c.y}`));
-      // 滤掉已落子点后重新编号：序号恒为 1..N
-      candidates = filtered.map((c, i) => ({ ...c, order: i }));
+  // 实时盘面会话优先：若用户正查看这手，直接用实时候选（含空盘第 0 手）
+  let liveCands = null;
+  for (const j of jobs.values()) {
+    if (j.gameId === game.id && (j.status === 'running' || j.status === 'stopping') && j.liveView
+        && j.liveView.kind === 'board' && j.liveView.move === n && j.liveCandidates) {
+      liveCands = j.liveCandidates.list;
+      break;
+    }
+  }
+  if (liveCands && liveCands.length) {
+    const occupied = new Set(stones.map((s) => `${s.x},${s.y}`));
+    candidates = liveCands
+      .filter((c) => !occupied.has(`${c.x},${c.y}`))
+      .map((c, i) => ({ x: c.x, y: c.y, winrate: c.winrate, order: i }));
+  } else {
+    const row = getDb().prepare('SELECT top_moves FROM moves WHERE game_id = ? AND move_no = ?').get(game.id, n);
+    if (row && row.top_moves) {
+      const tops = filterCandidates(safeParse(row.top_moves));
+      const onlyMove = tops[0] && tops[1] && ((tops[0].winrate ?? 0) - (tops[1].winrate ?? 0)) * 100 >= 80;
+      if (!onlyMove) {
+        const occupied = new Set(stones.map((s) => `${s.x},${s.y}`));
+        const filtered = tops.slice(0, 10).map((c) => {
+          const [x, y] = gtpToXY(c.move, g.size);
+          return { x, y, winrate: c.winrate };
+        }).filter((c) => c.x != null && !occupied.has(`${c.x},${c.y}`));
+        // 滤掉已落子点后重新编号：序号恒为 1..N
+        candidates = filtered.map((c, i) => ({ ...c, order: i }));
+      }
     }
   }
   const svg = renderSvg({

@@ -143,7 +143,10 @@ export class ZhiziEngine {
     } finally {
       remove();
     }
-    if (!best) throw new Error('分析超时：未收到 KataGo info（网络或引擎繁忙）');
+    if (!best) {
+      if (abortCheck && abortCheck()) throw new Error('任务已取消');
+      throw new Error('分析超时：未收到 KataGo info（网络或引擎繁忙）');
+    }
     const candidates = [...candMap.values()].sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
     return { best, candidates };
   }
@@ -206,7 +209,7 @@ export class ZhiziEngine {
   async flushAcks() {
     const acks = this._pendingAcks;
     this._pendingAcks = [];
-    if (acks.length) await Promise.all(acks);
+    if (acks.length) await Promise.race([Promise.all(acks), new Promise((r) => setTimeout(r, 2000))]);
   }
 
   // 回退 n 手（每遍结束后回到初始局面），并复位分析流标记

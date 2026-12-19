@@ -347,8 +347,8 @@ let tryPollGen = 0;
 $('boardImg').onclick = (e) => {
   if (!curGame || tryBoard) return;
   const rect = $('boardImg').getBoundingClientRect();
-  const gx = Math.floor((e.clientX - rect.left) / rect.width * 19);
-  const gy = Math.floor((e.clientY - rect.top) / rect.height * 19);
+  const gx = Math.round((e.clientX - rect.left) / rect.width * 19 - 0.5);
+  const gy = Math.round((e.clientY - rect.top) / rect.height * 19 - 0.5);
   if (gx < 0 || gy < 0 || gx > 18 || gy > 18) return;
   enterTryAt(gx, gy);   // 点击即落子（进入试下 + 第一步一次完成）
 };

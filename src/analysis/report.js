@@ -102,7 +102,8 @@ export function playerMetrics(list) {
   // 吻合度：逐手损失截断（≤10目）后取平均，再换算 0-100（越高越贴合 KataGo 最优解）
   const clamped = withLoss.map((m) => Math.min(10, Math.max(0, m.pointsLost)));
   const avgClamped = clamped.length ? clamped.reduce((a, b) => a + b, 0) / clamped.length : null;
-  const agreement = avgClamped != null ? Math.max(0, Math.min(100, Math.round(100 * (1 - avgClamped / 10)))) : null;
+  // 吻合度 = 100 - 平均每手损失 × 18（0 目=100%；2.6目≈53%；9目≈0%），与段位量级对齐
+  const agreement = avgClamped != null ? Math.max(0, Math.min(100, Math.round(100 - avgClamped * 18))) : null;
   // 复杂度（社区口径）：KataGo scoreStdev（得分不确定性）均值——日本 2024 学会论文与
   // KataGo 官方分析引擎采用的复杂度指标；局面越复杂越未定型，stdev 越大。
   // 旧分析无 stdev 数据时退化为 1 目内候选数。
