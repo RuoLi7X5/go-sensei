@@ -10,7 +10,7 @@ export class BudgetExceeded extends Error {}
 export async function analyzeGame({
   game,                  // extractGame() 结果
   userToken,
-  maxVisits = 50,
+  maxVisits = 15,           // 默认极速档（连续搜索 + 树复用）
   maxMoves = null,        // 只分析前 N 手（试跑/预算控制）
   timeoutMsPerMove = 15000,
   maxBudgetYuan = null,  // 超预算即中止（粗略按 gpu 单价与耗时估算）
@@ -29,7 +29,8 @@ export async function analyzeGame({
     const total = game.moves.length;
 
     // 第 0 手：初始局面（贴目后）分析（B 视角）
-    let prevInfo = await analyzeOne(engine, 'B', { maxVisits, timeoutMs: timeoutMsPerMove });
+    // 连续搜索模式：首次发送 kata-analyze，之后逐手 play 复用搜索树
+    let prevInfo = await analyzeLiveOne(engine, 'B', { maxVisits, timeoutMs: timeoutMsPerMove });
     let prevFromBlack = winrateFromBlack(prevInfo, 'B');
     let prevScoreBlack = scoreBlack(prevInfo, 'B');
     let prevMeanBlack = meanBlack(prevInfo, 'B');
@@ -42,8 +43,8 @@ export async function analyzeGame({
       const m = game.moves[i];
       const mover = m.color;
       const nextMover = mover === 'B' ? 'W' : 'B';
-      await engine.cmd(`play ${mover} ${m.pass ? 'pass' : gtpVertex(m.x, m.y, game.size)}`);
-      const info = await analyzeOne(engine, nextMover, { maxVisits, timeoutMs: timeoutMsPerMove });
+      await engine.playLive(`play ${mover} ${m.pass ? 'pass' : gtpVertex(m.x, m.y, game.size)}`, nextMover);
+      const info = await analyzeLiveOne(engine, nextMover, { maxVisits, timeoutMs: timeoutMsPerMove });
       const fromBlack = winrateFromBlack(info, nextMover);
       const sBlack = scoreBlack(info, nextMover);
       const mBlack = meanBlack(info, nextMover);
@@ -95,12 +96,13 @@ export async function analyzeGame({
     }
     return results;
   } finally {
+    await engine.stopLive().catch(() => {});
     await engine.close();
   }
 }
 
-async function analyzeOne(engine, mover, { maxVisits, timeoutMs }) {
-  const r = await engine.analyze(mover, { maxVisits, timeoutMs, intervalCs: 10 });
+async function analyzeLiveOne(engine, mover, { maxVisits, timeoutMs }) {
+  const r = await engine.analyzeLive(mover, { maxVisits, timeoutMs, intervalCs: 2 });
   return { ...r.best, candidates: r.candidates };
 }
 

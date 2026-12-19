@@ -23,6 +23,8 @@ export class ZhiziEngine {
     this.stdoutBuf = '';
     this.stderrBuf = '';
     this._infoHandler = null;
+    this._seq = 0;
+    this._streaming = false;
   }
 
   addInfoListener(fn) {
@@ -74,6 +76,7 @@ export class ZhiziEngine {
           else p.reject(new Error('GTP 命令失败: ' + m[3]));
           continue;
         }
+        if (Number.isFinite(id) || m[1] === '=' || m[1] === '?') continue; // 未注册的 GTP 应答：静默忽略
       }
       this.onLog('[gtp] ' + line);
     }
@@ -85,10 +88,62 @@ export class ZhiziEngine {
     for (const b of blocks) {
       const info = parseInfo(b);
       if (info) {
+        this._seq++;
         for (const fn of this.infoListeners) {
           try { fn(info); } catch {}
         }
       }
+    }
+  }
+
+  // 连续分析：仅首次发送 kata-analyze；之后每次 play 后 KataGo 复用搜索树继续搜索，
+  // 不 stop/start，等效精度显著高于冷启动，速度更快
+  async analyzeLive(mover, { intervalCs = 2, maxVisits = 15, timeoutMs = 4000 } = {}) {
+    let best = null;
+    const candMap = new Map();
+    if (!this._streaming) {
+      this._streaming = true;
+      await this.cmd(`kata-analyze ${mover} ${intervalCs}`);
+    }
+    const marker = this._seq;
+    const handler = (info) => {
+      if (info.order === 0) best = info;
+      if (info.move) {
+        const prev = candMap.get(info.move);
+        if (!prev || (info.visits ?? 0) >= (prev.visits ?? 0)) candMap.set(info.move, info);
+      }
+    };
+    const remove = this.addInfoListener(handler);
+    try {
+      const deadline = Date.now() + timeoutMs;
+      await new Promise((resolve) => {
+        const poll = () => {
+          if (Date.now() > deadline) return resolve();
+          if (best && this._seq > marker) {
+            const got = (best.visits ?? 0) >= maxVisits;
+            if (got) {
+              // 自适应加深：一选与二选胜率接近（复杂局面）继续搜索至 2 倍，但不超过时限
+              const sorted = [...candMap.values()].sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
+              const close = sorted.length >= 2 && (sorted[0].winrate ?? 0) - (sorted[1].winrate ?? 0) < 0.05;
+              if (!close || (best.visits ?? 0) >= maxVisits * 2) return resolve();
+            }
+          }
+          setTimeout(poll, 20);
+        };
+        poll();
+      });
+    } finally {
+      remove();
+    }
+    if (!best) throw new Error('分析超时：未收到 KataGo info（网络或引擎繁忙）');
+    const candidates = [...candMap.values()].sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
+    return { best, candidates };
+  }
+
+  async stopLive() {
+    if (this._streaming) {
+      this._streaming = false;
+      try { await this.cmd('stop', 5000); } catch {}
     }
   }
 
@@ -104,6 +159,23 @@ export class ZhiziEngine {
       });
       this.socket.emit('stdin', `${id} ${text}\n`);
     });
+  }
+
+  // 落子 + 重启连续分析：一次发送两条命令（stdin 保序），只等待落子确认
+  async playLive(text, nextMover, intervalCs = 2) {
+    const id = this._cmdId();
+    const ack = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('GTP 超时: ' + text)); }, 30000);
+      this.pending.set(id, {
+        resolve: (v) => { clearTimeout(timer); resolve(v); },
+        reject: (e) => { clearTimeout(timer); reject(e); },
+      });
+    });
+    this.socket.emit('stdin', `${id} ${text}\n`);
+    const id2 = this._cmdId();
+    this.socket.emit('stdin', `${id2} kata-analyze ${nextMover} ${intervalCs}\n`);
+    await ack;
+    this._streaming = true;
   }
 
   // 同步一套局面（含摆子/让子），随后可开始分析

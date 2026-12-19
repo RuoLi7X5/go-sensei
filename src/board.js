@@ -110,14 +110,18 @@ export function renderSvg({
   parts.push(`<g>${ls}</g>`);
   // 前 10 选推荐覆盖（绿圆，三档深浅，右上角序号）
   if (candidates.length > 0) {
-    const tierColor = (o) => (o === 0 ? '#0b6b33' : o <= 4 ? '#2d9e52' : '#79d397');
+    const topWr = candidates[0].winrate ?? 0;
+    const tierColor = (c) => {
+      if (c.order === 0) return '#0b6b33'; // 1 选最深，唯一
+      const d = (topWr - (c.winrate ?? 0)) * 100;
+      return d <= 10 ? '#2d9e52' : '#79d397'; // 与1选差≤10点次之，其余最浅
+    };
     let cv = '';
     for (const c of candidates) {
       if (c.x < ox || c.y < oy || c.x >= ox + n || c.y >= oy + n) continue;
-      const col = tierColor(c.order ?? 0);
-      cv += `<circle cx="${X(c.x)}" cy="${Y(c.y)}" r="${r * 0.98}" fill="${col}" fill-opacity="0.88" stroke="#ffffff" stroke-width="1.5"/>`;
-      cv += `<circle cx="${X(c.x) + r * 0.52}" cy="${Y(c.y) - r * 0.52}" r="${r * 0.34}" fill="#ffffff" stroke="${col}" stroke-width="1"/>`;
-      cv += `<text x="${X(c.x) + r * 0.52}" y="${Y(c.y) - r * 0.52 + r * 0.13}" font-size="${cell * 0.3}" text-anchor="middle" font-weight="bold" fill="${col}">${(c.order ?? 0) + 1}</text>`;
+      const col = tierColor(c);
+      cv += `<circle cx="${X(c.x)}" cy="${Y(c.y)}" r="${r * 0.98}" fill="${col}" fill-opacity="0.9"/>`;
+      cv += `<text x="${X(c.x) + r * 0.5}" y="${Y(c.y) - r * 0.5 + r * 0.14}" font-size="${cell * 0.32}" text-anchor="middle" font-weight="bold" fill="#111111" stroke="#ffffff" stroke-width="0.8" paint-order="stroke">${(c.order ?? 0) + 1}</text>`;
     }
     parts.push(`<g>${cv}</g>`);
   }

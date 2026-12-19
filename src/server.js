@@ -334,14 +334,14 @@ app.post('/api/games/:id/analyze', async (req) => {
   const user = requireUser(req);
   const game = getGame(Number(req.params.id), user.id);
   if (!game) return fail(404, '棋谱不存在');
-  const { maxVisits = 50, maxMoves = null, timeoutMs = 15000, maxBudgetYuan = null, gpuType = '1x', recheck = true } = req.body || {};
+  const { maxVisits = 15, maxMoves = null, timeoutMs = 5000, maxBudgetYuan = null, gpuType = '1x', recheck = true } = req.body || {};
   const auth = req.headers.authorization || '';
   const job = startJob({
     token: auth.startsWith('Bearer ') ? auth.slice(7) : null,
     gameId: game.id,
     maxVisits: Math.max(10, Math.min(500, Number(maxVisits))),
     maxMoves: maxMoves ? Math.max(1, Number(maxMoves)) : null,
-    timeoutMs: Math.max(3000, Math.min(60000, Number(timeoutMs))),
+    timeoutMs: Math.max(1000, Math.min(60000, Number(timeoutMs))),
     maxBudgetYuan: maxBudgetYuan ? Number(maxBudgetYuan) : null,
     gpuType,
     recheck: recheck !== false,
@@ -394,10 +394,12 @@ app.get('/api/games/:id/board.svg', async (req, reply) => {
     const onlyMove = tops[0] && tops[1] && ((tops[0].winrate ?? 0) - (tops[1].winrate ?? 0)) * 100 >= 80;
     if (!onlyMove) {
       const occupied = new Set(stones.map((s) => `${s.x},${s.y}`));
-      candidates = tops.slice(0, 10).map((c) => {
+      const filtered = tops.slice(0, 10).map((c) => {
         const [x, y] = gtpToXY(c.move, g.size);
-        return { x, y, order: c.order ?? 0, winrate: c.winrate };
+        return { x, y, winrate: c.winrate };
       }).filter((c) => c.x != null && !occupied.has(`${c.x},${c.y}`));
+      // 滤掉已落子点后重新编号：序号恒为 1..N
+      candidates = filtered.map((c, i) => ({ ...c, order: i }));
     }
   }
   const svg = renderSvg({
