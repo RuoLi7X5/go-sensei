@@ -214,8 +214,10 @@ async function livePositionLoop(job, game, latest) {
   };
   const sameStones = (a, b) => a.length === b.length && a.every((s) => b.some((p) => p.x === s.x && p.y === s.y && p.c === s.c));
   try {
+    console.log('[live] 开始连接引擎…');
     await connect().catch((e) => console.log('[live] 连接失败:', e.message || e));
     if (!engine) return;
+    console.log('[live] 引擎已连接，开始监听');
     // 常驻监听：分析永续，候选与当前手数据持续刷新（节流 300ms）
     let lastPush = 0;
     let candMap = new Map();
@@ -279,7 +281,8 @@ async function livePositionLoop(job, game, latest) {
             }
           }
           const nm = N < game.moves.length ? game.moves[N].color : null;
-          next = nm ? (nm === 'B' ? 'W' : 'B') : (N % 2 === 0 ? 'B' : 'W');
+          // 第 N 手之后的局面轮到谁：看第 N+1 手的颜色；无着法时按手数奇偶
+          next = nm ? nm : (N % 2 === 0 ? 'B' : 'W');
         } else {
           const stones = Array.isArray(view.stones) ? view.stones : [];
           next = view.next === 'W' ? 'W' : 'B';
@@ -545,6 +548,16 @@ app.delete('/api/games/:id', async (req) => {
   const user = requireUser(req);
   const n = deleteGame(Number(req.params.id), user.id);
   if (n === 0) return fail(404, '棋谱不存在或不属于你');
+  // 中止该棋谱正在排队/运行的分析任务，立即释放队列
+  for (const [jid, j] of jobs) {
+    if (j.gameId === Number(req.params.id) && (j.status === 'queued' || j.status === 'running')) {
+      j.signal.abort();
+      const qi = queue.indexOf(j);
+      if (qi >= 0) queue.splice(qi, 1);
+      j.status = 'stopped';
+      j.error = '棋谱已删除，任务自动中止';
+    }
+  }
   return { ok: true };
 });
 

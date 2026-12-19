@@ -43,7 +43,7 @@ export async function analyzeGame({
         await engine.playLive(`play ${mover} ${m.pass ? 'pass' : gtpVertex(m.x, m.y, game.size)}`, nextMover);
         // 已深析（如焦点加深）的手数：只做极速刷新供前后手衔接，不覆盖深数据
         const keepDeep = collector && collector[i] && (collector[i].visits || 0) >= maxVisits * 2;
-        const info = await analyzeLiveOne(engine, nextMover, { maxVisits: keepDeep ? 1 : maxVisits, timeoutMs: timeoutMsPerMove });
+        const info = await analyzeLiveOne(engine, nextMover, { maxVisits: keepDeep ? 1 : maxVisits, timeoutMs: timeoutMsPerMove, abortCheck: () => !!signal?.aborted });
         if (!keepDeep) results[i] = {
           ...buildMoveRecord({ i, m, mover, nextMover, prevInfo, info, total, size: game.size }),
         };
@@ -125,8 +125,8 @@ export function buildMoveRecord({ i, m, mover, nextMover, prevInfo, info, total,
   };
 }
 
-async function analyzeLiveOne(engine, mover, { maxVisits, timeoutMs }) {
-  const r = await engine.analyzeLive(mover, { maxVisits, timeoutMs, intervalCs: 2 });
+async function analyzeLiveOne(engine, mover, { maxVisits, timeoutMs, abortCheck = null }) {
+  const r = await engine.analyzeLive(mover, { maxVisits, timeoutMs, intervalCs: 2, abortCheck });
   return { ...r.best, candidates: r.candidates };
 }
 
