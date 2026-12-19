@@ -15,6 +15,7 @@ let edMode = null, edBoard = null, edColor = 'B';
 let tryBoard = null, tryColor = 'B';
 let tryEntryMove = 0;
 let tryRules = null;
+let lastReportSavedAt = 0;
 let gameSets = [];
 let gsTarget = null;
 
@@ -435,7 +436,8 @@ $('btnAnalyze').onclick = async () => {
     setAnalyzeBtn(true);
     $('jobInfo').textContent = '排队中…';
     // 立即清空旧报告/候选显示，进入全新分析状态
-    $('reportCard').classList.add('hidden');
+    $('reportCard').classList.remove('hidden');
+    $('reportBody').innerHTML = '<p class="muted">正在重新分析…第一遍预览完成后报告与选点即逐步呈现。</p>';
     $('candPanel').innerHTML = '';
     showBoard();
     pollJob(r.jobId);
@@ -457,12 +459,18 @@ async function pollJob(id) {
   if (j.status === 'done' || j.status === 'error' || j.status === 'stopped') {
     jobId = null;
     setAnalyzeBtn(false);
+    $('reportCard').classList.remove('hidden');
     if (j.report) renderReport(j.report, j.partial ? 'partial' : 'analyzed');
+    else $('reportBody').innerHTML = '<p class="muted">分析未产生数据（' + (j.error || '任务异常') + '），可重新点击「开始分析」。</p>';
     refreshGames();
     return;
   }
   // 分析进行中：刷新当前盘面（焦点深析与选点换位实时可见）
   showBoard();
+  if (j.report && j.report.savedAt && j.report.savedAt !== lastReportSavedAt) {
+    lastReportSavedAt = j.report.savedAt;
+    renderReport(j.report, 'partial');
+  }
   setTimeout(() => pollJob(id), 1200);
 }
 
