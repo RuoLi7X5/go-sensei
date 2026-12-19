@@ -5,6 +5,7 @@ import { DIFFICULTY_LABELS } from '../problems/kata-validate.js';
 const PHASE_WEIGHTS = { opening: 0.35, middlegame: 0.45, endgame: 0.2 };
 
 export function buildReport(game, analyzedMoves) {
+  annotateGoodMoves(analyzedMoves);
   const stats = phaseStats(analyzedMoves);
   const phases = {};
   let weighted = 0;
@@ -88,6 +89,28 @@ export function buildReport(game, analyzedMoves) {
   };
 }
 
+// 好手标注（社区「吻合度」口径）：前三选命中，或与一选胜率差 ≤5 个百分点的着法
+// （利用上一手的候选列表：第 N 手走之前局面 = 第 N-1 手分析后的候选）
+export function annotateGoodMoves(moves) {
+  for (let i = 1; i < moves.length; i++) {
+    const prev = moves[i - 1];
+    const m = moves[i];
+    if (!prev || !m) continue;
+    let cands = prev.topMoves;
+    if (typeof cands === 'string') {
+      try { cands = JSON.parse(cands); } catch { cands = null; }
+    }
+    const inTop3 = m.playedRank != null && m.playedRank <= 2;
+    let close = false;
+    if (Array.isArray(cands) && cands.length && m.vertex && m.vertex !== 'pass') {
+      const topWr = cands[0].winrate;
+      const hit = cands.find((c) => c.move === m.vertex);
+      close = hit != null && topWr != null && hit.winrate != null && (topWr - hit.winrate) <= 0.05;
+    }
+    m.goodMove = inTop3 || close;
+  }
+}
+
 // 单方指标（全局 + 三阶段）
 export function playerMetrics(list) {
   const n = list.length;
@@ -99,11 +122,11 @@ export function playerMetrics(list) {
   const top3 = list.filter((m) => m.playedRank != null && m.playedRank <= 2).length;
   const cands = list.filter((m) => m.candCount != null).map((m) => m.candCount);
   const candAvg = cands.length ? cands.reduce((a, b) => a + b, 0) / cands.length : null;
-  // 吻合度（社区口径）= 落子与 KataGo 一选一致的百分比（一选命中率）
-  // 依据：绝艺精解（职业序盘 64-68%）、职业棋谱一致率研究 55.5-58.6%（≈5d 55% 锚点）、
-  // 公开段位指标表（1段一选率 24.1%）、作弊检测实践（职业 50-70%、≥80% 可疑）
+  // 吻合度（社区口径）= AI 推荐着法占比：前三选命中，或与一选胜率差 ≤5 个百分点
+  // 职业棋手 60%+（发挥好 70-80%），5d≈55%、3d≈33%（一选口径），本口径比一选率略高
   const top1Rate = round2(top1 / n);
-  const agreement = Math.round(top1Rate * 100);
+  const good = list.filter((m) => m.goodMove).length;
+  const agreement = Math.round((good / n) * 100);
   // 复杂度（社区口径）：KataGo scoreStdev（得分不确定性）均值——日本 2024 学会论文与
   // KataGo 官方分析引擎采用的复杂度指标；局面越复杂越未定型，stdev 越大。
   // 旧分析无 stdev 数据时退化为 1 目内候选数。

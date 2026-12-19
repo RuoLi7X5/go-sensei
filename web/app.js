@@ -527,7 +527,7 @@ async function applyRangeTable() {
   const row = (name, p, color) => `
     <tr>
       <td>${color}<br><b>${name || '—'}</b></td>
-      <td>${p.agreement != null ? p.agreement + '% <span class="qmark" onclick="showTip(event, \'吻合度（社区口径）= 落子与 KataGo 一选一致的百分比。参考：职业棋手 50-70%（序盘可达 65%+）、5d 约 55%、3d 约 33%、1段约 24%；≥80% 为作弊检测的可疑线。\')">❓</span>' : '—'}</td>
+      <td>${p.agreement != null ? p.agreement + '% <span class="qmark" onclick="showTip(event, \'吻合度（社区口径）= AI 推荐着法的占比：落子在前三选内，或与一选胜率差 ≤5 个百分点的着法。参考：职业棋手 60%+（发挥好可达 70-80%）、5d 约 55-60%、3d 约 35%；纯 AI 作弊可达 90%+。\')">❓</span>' : '—'}</td>
       <td>${p.avgPointsLost ?? '—'}</td>
       <td>${p.top1Rate != null ? Math.round(p.top1Rate * 100) + '%' : '—'}</td>
       <td>${p.top3Rate != null ? Math.round(p.top3Rate * 100) + '%' : '—'}</td>

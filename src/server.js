@@ -11,7 +11,7 @@ import { initDb, getDb, createUser, getUser, verifyPassword, createSession, sess
 import { extractGame } from './sgf.js';
 import { sendCode, fastLogin, balance as zhiziBalance } from './zhizi/rest.js';
 import { analyzeGame, recheckMoves, BudgetExceeded, buildMoveRecord, normalizeKomi, fetchTokenRetry } from './analysis/engine-runner.js';
-import { buildReport, playerMetrics } from './analysis/report.js';
+import { buildReport, playerMetrics, annotateGoodMoves } from './analysis/report.js';
 import { generateProblems, needsValidation } from './problems/generator.js';
 import { renderSvg, gtpVertex } from './board.js';
 import { CATEGORIES, RANKS, TEMPLATES } from './problems/templates.js';
@@ -791,7 +791,9 @@ app.get('/api/games/:id/table', async (req) => {
   const rows = getDb().prepare('SELECT * FROM moves WHERE game_id = ? ORDER BY move_no').all(game.id);
   const inRange = rows.filter((m) => m.move_no >= from && m.move_no <= to)
     .map((m) => ({ ...m, no: m.move_no, color: m.color, vertex: m.vertex, phase: m.phase,
-      pointsLost: m.points_lost, bestVertex: m.best_vertex, playedRank: m.played_rank, candCount: m.cand_count, scoreStdev: m.score_stdev }));
+      pointsLost: m.points_lost, bestVertex: m.best_vertex, playedRank: m.played_rank, candCount: m.cand_count, scoreStdev: m.score_stdev,
+      topMoves: m.top_moves }));
+  annotateGoodMoves(inRange);
   return {
     from, to,
     black: playerMetrics(inRange.filter((m) => m.color === 'B')),
