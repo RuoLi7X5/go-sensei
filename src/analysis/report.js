@@ -99,11 +99,11 @@ export function playerMetrics(list) {
   const top3 = list.filter((m) => m.playedRank != null && m.playedRank <= 2).length;
   const cands = list.filter((m) => m.candCount != null).map((m) => m.candCount);
   const candAvg = cands.length ? cands.reduce((a, b) => a + b, 0) / cands.length : null;
-  // 吻合度：逐手损失截断（≤10目）后取平均，再换算 0-100（越高越贴合 KataGo 最优解）
-  const clamped = withLoss.map((m) => Math.min(10, Math.max(0, m.pointsLost)));
-  const avgClamped = clamped.length ? clamped.reduce((a, b) => a + b, 0) / clamped.length : null;
-  // 吻合度 = 100 - 平均每手损失 × 18（0 目=100%；2.6目≈53%；9目≈0%），与段位量级对齐
-  const agreement = avgClamped != null ? Math.max(0, Math.min(100, Math.round(100 - avgClamped * 18))) : null;
+  // 吻合度（社区口径）= 落子与 KataGo 一选一致的百分比（一选命中率）
+  // 依据：绝艺精解（职业序盘 64-68%）、职业棋谱一致率研究 55.5-58.6%（≈5d 55% 锚点）、
+  // 公开段位指标表（1段一选率 24.1%）、作弊检测实践（职业 50-70%、≥80% 可疑）
+  const top1Rate = round2(top1 / n);
+  const agreement = Math.round(top1Rate * 100);
   // 复杂度（社区口径）：KataGo scoreStdev（得分不确定性）均值——日本 2024 学会论文与
   // KataGo 官方分析引擎采用的复杂度指标；局面越复杂越未定型，stdev 越大。
   // 旧分析无 stdev 数据时退化为 1 目内候选数。
@@ -116,7 +116,7 @@ export function playerMetrics(list) {
     moves: n,
     avgPointsLost: avgLoss != null ? round2(avgLoss) : null,
     rank: rankForAvgLoss(avgLoss).label,
-    top1Rate: round2(top1 / n),
+    top1Rate,
     top3Rate: round2(top3 / n),
     agreement,
     difficulty,
