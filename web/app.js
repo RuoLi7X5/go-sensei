@@ -358,7 +358,6 @@ async function enterTry() {
         if (!r.ok) { toast(r.msg); return; }
         tryRules = r.board;
         tryBoard.setStones(tryRules.stones(), { x, y });
-        if (r.msg) toast(r.msg);
         tryColor = tryColor === 'B' ? 'W' : 'B';
         $('tryHint').textContent = '轮到' + (tryColor === 'B' ? '黑方' : '白方');
       },
