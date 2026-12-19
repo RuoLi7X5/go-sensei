@@ -16,6 +16,7 @@ import { generateProblems, needsValidation } from './problems/generator.js';
 import { renderSvg } from './board.js';
 import { CATEGORIES, RANKS, TEMPLATES } from './problems/templates.js';
 import { checkStones } from './problems/verify.js';
+import { MiniBoard } from './problems/boardlogic.js';
 import { looksLikeFoxUrl, foxUrlToSgf, fetchFoxGameList, fetchFoxSgf, parseFoxUrl } from './fox.js';
 import { growthSvg } from './analysis/growth.js';
 import { winrateSvg } from './analysis/winrate.js';
@@ -382,11 +383,16 @@ app.get('/api/games/:id/board.svg', async (req, reply) => {
   if (!game) return fail(404, '棋谱不存在');
   const g = extractGame(game.sgf);
   const n = Math.max(0, Math.min(g.moves.length, Number(req.query.move ?? g.moves.length)));
-  const stones = [...g.setupB.map((s) => ({ ...s, c: 'B' })), ...g.setupW.map((s) => ({ ...s, c: 'W' }))];
+  // 按围棋规则重放（含提子），保证盘面与真实对局一致
+  let mb = new MiniBoard(g.size, [...g.setupB.map((s) => ({ ...s, c: 'B' })), ...g.setupW.map((s) => ({ ...s, c: 'W' }))]);
   for (let i = 0; i < n; i++) {
     const m = g.moves[i];
-    if (!m.pass) stones.push({ x: m.x, y: m.y, c: m.color });
+    if (!m.pass) {
+      const r = mb.play(m.color, m.x, m.y);
+      if (r.ok) mb = r.board;
+    }
   }
+  const stones = mb.stones();
   const last = n > 0 && !g.moves[n - 1].pass ? { x: g.moves[n - 1].x, y: g.moves[n - 1].y } : null;
   // 前 10 选覆盖（实时选点推荐）：取自该手分析结果，仅落在空点上
   let candidates = [];

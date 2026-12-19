@@ -109,6 +109,8 @@ function migrate(d) {
     top_moves: 'TEXT',
     played_rank: 'INTEGER',
     cand_count: 'INTEGER',
+    winrate_before: 'REAL',
+    winrate_after: 'REAL',
   };
   for (const [name, type] of Object.entries(add)) {
     if (!cols.has(name)) d.exec(`ALTER TABLE moves ADD COLUMN ${name} ${type}`);
@@ -191,8 +193,8 @@ export function listGames(userId) {
   return getDb().prepare('SELECT id, name, status, created_at, meta, set_id FROM games WHERE user_id = ? ORDER BY id DESC LIMIT 500').all(userId);
 }
 export function saveMoves(gameId, moves) {
-  const ins = getDb().prepare(`INSERT INTO moves (game_id, move_no, color, vertex, phase, visits, winrate_loss, points_lost, points_lost_lead, score_lead, score_mean, best_vertex, best_pv, pv, top_moves, played_rank, cand_count)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const ins = getDb().prepare(`INSERT INTO moves (game_id, move_no, color, vertex, phase, visits, winrate_loss, points_lost, points_lost_lead, score_lead, score_mean, best_vertex, best_pv, pv, top_moves, played_rank, cand_count, winrate_before, winrate_after)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   getDb().prepare('DELETE FROM moves WHERE game_id = ?').run(gameId);
   getDb().exec('BEGIN');
   try {
@@ -200,7 +202,8 @@ export function saveMoves(gameId, moves) {
       ins.run(gameId, m.no, m.color, m.vertex, m.phase || null, m.visits ?? null,
         m.winrateLoss ?? null, m.pointsLost ?? null, m.pointsLostLead ?? null,
         m.scoreLead ?? null, m.scoreMean ?? null, m.bestVertex || null, m.bestPv || null, m.pv || null,
-        m.topMoves || null, m.playedRank ?? null, m.candCount ?? null);
+        m.topMoves || null, m.playedRank ?? null, m.candCount ?? null,
+        m.winrateBefore ?? null, m.winrateAfter ?? null);
     }
     getDb().exec('COMMIT');
   } catch (e) {

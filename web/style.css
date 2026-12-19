@@ -129,3 +129,16 @@ details .ans img { margin-top: 6px; }
 .candrank { display: inline-block; width: 20px; height: 20px; line-height: 20px; text-align: center; border-radius: 50%; background: var(--bg); color: var(--muted); font-size: 12px; }
 .candrank.top { background: var(--accent); color: #fff; font-weight: 700; }
 .candpv { flex-basis: 100%; padding-left: 28px; }
+#toast {
+  position: fixed; left: 50%; bottom: 18%; transform: translateX(-50%) translateY(20px);
+  background: rgba(30, 28, 24, 0.92); color: #fff; padding: 10px 16px; border-radius: 20px;
+  font-size: 14px; opacity: 0; pointer-events: none; transition: opacity 0.2s, transform 0.2s; z-index: 99;
+}
+#toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+#tipBubble {
+  position: fixed; background: #26221c; color: #f2efe8; padding: 10px 12px; border-radius: 10px;
+  font-size: 12.5px; max-width: 220px; opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 99;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.25);
+}
+#tipBubble.show { opacity: 1; pointer-events: auto; }
+.qmark { cursor: pointer; font-size: 12px; }

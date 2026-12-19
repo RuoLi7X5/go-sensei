@@ -28,15 +28,19 @@ export function buildReport(game, analyzedMoves) {
 
   // 失误阈值：随棋力自适应（≥0.5 目且 ≥ 平均损失的 1.2 倍才算明显失误），抑制低精度噪声
   const threshold = overallAvg != null ? Math.max(0.5, round2(overallAvg * 1.2)) : 0.5;
+  // 明显失误：以胜率损失为主口径（≥3 个百分点），按胜率损失降序
   const mistakes = analyzedMoves
-    .filter((m) => m.pointsLost != null && Number.isFinite(m.pointsLost) && m.pointsLost >= threshold)
-    .sort((a, b) => b.pointsLost - a.pointsLost)
+    .filter((m) => m.winrateLoss != null && Number.isFinite(m.winrateLoss) && m.winrateLoss >= 0.03)
+    .sort((a, b) => b.winrateLoss - a.winrateLoss)
     .slice(0, 10)
     .map((m) => ({
       no: m.no,
       color: m.color,
       vertex: m.vertex,
-      pointsLost: round2(m.pointsLost),
+      winrateLoss: Math.round(m.winrateLoss * 1000) / 10,   // 百分点
+      winrateBefore: m.winrateBefore != null ? Math.round(m.winrateBefore * 100) : null,
+      winrateAfter: m.winrateAfter != null ? Math.round(m.winrateAfter * 100) : null,
+      pointsLost: m.pointsLost != null ? round2(m.pointsLost) : null,
       phase: PHASE_NAMES[m.phase] || '',
       best: m.bestVertex || '',
       bestPv: m.bestPv || '',
@@ -44,8 +48,8 @@ export function buildReport(game, analyzedMoves) {
         loss: round2(m.verifiedLoss),
         best: m.verifiedBest || '',
         pv: m.verifiedPv || '',
-        status: m.verifiedLoss < threshold ? 'false'
-          : (Math.abs(m.verifiedLoss - m.pointsLost) <= Math.max(0.5, threshold * 0.5) ? 'confirmed' : 'corrected'),
+      status: m.verifiedLoss < threshold ? 'false'
+          : (Math.abs(m.verifiedLoss - (m.pointsLost ?? 0)) <= Math.max(0.5, threshold * 0.5) ? 'confirmed' : 'corrected'),
       } : null,
     }));
   const realMistakes = mistakes.filter((m) => !m.verified || m.verified.status !== 'false');
@@ -91,24 +95,24 @@ export function playerMetrics(list) {
   const withLoss = list.filter((m) => m.pointsLost != null && Number.isFinite(m.pointsLost));
   const avgLoss = withLoss.length ? withLoss.reduce((a, m) => a + m.pointsLost, 0) / withLoss.length : null;
   const top1 = list.filter((m) => (m.playedRank != null ? m.playedRank === 0 : (m.bestVertex && m.vertex === m.bestVertex))).length;
+  // 好手率：落子在前三选内（无排名数据=未命中，按 0 计，不再显示「无数据」）
   const top3 = list.filter((m) => m.playedRank != null && m.playedRank <= 2).length;
-  const hasRank = list.some((m) => m.playedRank != null);
   const cands = list.filter((m) => m.candCount != null).map((m) => m.candCount);
   const candAvg = cands.length ? cands.reduce((a, b) => a + b, 0) / cands.length : null;
-  // 吻合度：以 10 目为基准的贴合度（0-100，越高越贴合 KataGo）
-  const agreement = avgLoss != null ? Math.max(0, Math.min(100, Math.round(100 * (1 - avgLoss / 10)))) : null;
-  // 难度：该方每手面对的候选复杂度（KataGo 3 目内候选数的平均值 → 1-5 档）
-  // 阈值重校准（与段位量级对齐：3k 水平对局通常 2-4 个候选 → 中等/困难）
-  const difficulty = candAvg != null ? (candAvg < 1 ? 1 : candAvg < 2 ? 2 : candAvg < 4 ? 3 : candAvg < 6 ? 4 : 5) : null;
+  // 吻合度：逐手损失截断（≤10目）后取平均，再换算 0-100（越高越贴合 KataGo 最优解）
+  const clamped = withLoss.map((m) => Math.min(10, Math.max(0, m.pointsLost)));
+  const avgClamped = clamped.length ? clamped.reduce((a, b) => a + b, 0) / clamped.length : null;
+  const agreement = avgClamped != null ? Math.max(0, Math.min(100, Math.round(100 * (1 - avgClamped / 10)))) : null;
+  // 复杂度：该方每手面对的候选数量（与最优解相差 3 目内的候选平均数），数值越大局面分支越多
+  const difficulty = candAvg != null ? Math.round(candAvg * 10) / 10 : null;
   return {
     moves: n,
     avgPointsLost: avgLoss != null ? round2(avgLoss) : null,
     rank: rankForAvgLoss(avgLoss).label,
     top1Rate: round2(top1 / n),
-    top3Rate: hasRank ? round2(top3 / n) : null,
+    top3Rate: round2(top3 / n),
     agreement,
     difficulty,
-    difficultyLabel: difficulty != null ? DIFFICULTY_LABELS[difficulty] : null,
   };
 }
 

@@ -64,7 +64,7 @@ export async function analyzeGame({
       const playedRank = playedIdx >= 0 ? playedIdx : null;
       const bestScore = numOf(beforeCands[0]?.scoreMean ?? beforeCands[0]?.scoreLead);
       const candCount = bestScore == null ? null
-        : Math.max(0, beforeCands.filter((c) => Math.abs(numOf(c.scoreMean ?? c.scoreLead) - bestScore) <= 3).length - 1);
+        : Math.max(0, beforeCands.filter((c) => Math.abs(numOf(c.scoreMean ?? c.scoreLead) - bestScore) <= 1).length - 1);
       results.push({
         no: i + 1,
         color: mover,
@@ -76,6 +76,8 @@ export async function analyzeGame({
         winrateLoss: round4(winrateLoss),
         pointsLost: round4(pointsLostMean ?? pointsLost),
         pointsLostLead: round4(pointsLost),
+        winrateBefore: round4(prevFromBlack),
+        winrateAfter: round4(fromBlack),
         scoreLead: info.scoreLead ?? null,
         scoreMean: info.scoreMean ?? null,
         // 失误建议 = 该方走之前局面的最优手（不是对手的应对）
@@ -153,11 +155,11 @@ export async function recheckMoves({
         idx++;
       }
       const mover = m.color;
-      const before = await analyzeOne(engine, mover, { maxVisits, timeoutMs: timeoutMsPerMove });
+      const before = (await engine.analyze(mover, { maxVisits, timeoutMs: timeoutMsPerMove, intervalCs: 10 })).best;
       await engine.cmd(`play ${mover} ${m.pass ? 'pass' : gtpVertex(m.x, m.y, game.size)}`);
       idx++;
       const nextMover = mover === 'B' ? 'W' : 'B';
-      const after = await analyzeOne(engine, nextMover, { maxVisits, timeoutMs: timeoutMsPerMove });
+      const after = (await engine.analyze(nextMover, { maxVisits, timeoutMs: timeoutMsPerMove, intervalCs: 10 })).best;
       const sbB = meanBlack(before, mover) ?? scoreBlack(before, mover);
       const sbA = meanBlack(after, nextMover) ?? scoreBlack(after, nextMover);
       const verifiedLoss = mover === 'B' ? round4(sbB - sbA) : round4(sbA - sbB);

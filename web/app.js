@@ -1,4 +1,4 @@
-import { createBoard } from './board-ui.js';
+import { createBoard, GoRules } from './board-ui.js';
 
 const $ = (id) => document.getElementById(id);
 let token = localStorage.getItem('gs_token') || '';
@@ -14,6 +14,7 @@ let curSetId = null;
 let edMode = null, edBoard = null, edColor = 'B';
 let tryBoard = null, tryColor = 'B';
 let tryEntryMove = 0;
+let tryRules = null;
 let gameSets = [];
 let gsTarget = null;
 
@@ -343,6 +344,7 @@ async function enterTry() {
     tryEntryMove = curMove;
     const pos = await api(`/api/games/${curGame}/stones?move=${curMove}`);
     tryColor = 'B';
+    tryRules = new GoRules(pos.size, pos.stones);
     $('boardImg').classList.add('hidden');
     $('moveBar').classList.add('hidden');
     $('tryBar').classList.remove('hidden');
@@ -352,9 +354,11 @@ async function enterTry() {
     tryBoard = createBoard(div, {
       size: pos.size, stones: pos.stones, last: pos.last, theme: meBoard, crop: false,
       onPlace: (x, y) => {
-        const existing = tryBoard.stonesList().find((s) => s.x === x && s.y === y);
-        if (existing) return;
-        tryBoard.place(x, y, tryColor);
+        const r = tryRules.play(tryColor, x, y);
+        if (!r.ok) { toast(r.msg); return; }
+        tryRules = r.board;
+        tryBoard.setStones(tryRules.stones(), { x, y });
+        if (r.msg) toast(r.msg);
         tryColor = tryColor === 'B' ? 'W' : 'B';
         $('tryHint').textContent = '轮到' + (tryColor === 'B' ? '黑方' : '白方');
       },
@@ -411,11 +415,6 @@ async function pollJob(id) {
     refreshGames();
     return;
   }
-  // 实时跟随：盘面自动前进到最新分析手，展示该手前 10 选覆盖
-  if (j.progress.phase !== 'recheck' && j.progress.done > 0 && j.progress.done !== curMove) {
-    curMove = j.progress.done;
-    showBoard();
-  }
   setTimeout(() => pollJob(id), 2500);
 }
 
@@ -431,8 +430,11 @@ function renderReport(rp, status) {
         lossText = `损失 ${m.pointsLost} 目 → 复查实测 ${m.verified.loss} 目`;
       }
     }
-    return `<li>第 ${m.no} 手 ${m.color === 'B' ? '黑' : '白'} ${m.vertex}：${lossText} ${badge}
-      <span class="muted">（${m.phase}，建议 ${m.verified && m.verified.status !== 'confirmed' ? (m.verified.best || m.best) : (m.best || '—')}${m.verified && m.verified.pv ? ' ' + m.verified.pv : (m.bestPv ? ' ' + m.bestPv : '')}）</span></li>`;
+    const wr = m.winrateBefore != null && m.winrateAfter != null
+      ? `黑胜率 ${m.winrateBefore}% → ${m.winrateAfter}%（${m.winrateLoss > 0 ? '-' : '+'}${Math.abs(m.winrateLoss)}点）`
+      : '';
+    return `<li>第 ${m.no} 手 ${m.color === 'B' ? '黑' : '白'} ${m.vertex}：${wr}${wr ? '；' : ''}${lossText} ${badge}
+      <span class="muted">（${m.phase}，一选建议 ${m.best || '—'}）</span></li>`;
   }).join('');
   const sug = (rp.suggestions || []).map((s) => `<li><b>${s.title}</b>：${s.reason}</li>`).join('');
   $('reportBody').innerHTML = `
@@ -449,8 +451,8 @@ function renderReport(rp, status) {
       <span class="hidden" id="rangeCustom"><input id="rangeFrom" type="number" min="1" style="width:64px">–<input id="rangeTo" type="number" min="1" style="width:64px"><button id="btnRange">应用</button></span>
     </div>
     <div class="tablewrap"><table id="dataTable"></table></div>
-    <h3>黑方领先曲线</h3>
-    <img src="/api/games/${curGame}/winrate.svg?auth=${encodeURIComponent(token)}" alt="领先曲线" style="width:100%;border-radius:8px">
+    <h3>胜率 / 目差曲线</h3>
+    <img src="/api/games/${curGame}/winrate.svg?auth=${encodeURIComponent(token)}" alt="胜率目差曲线" style="width:100%;border-radius:8px">
     ${ms ? `<h3>明显失误 TOP${rp.mistakes.length}</h3><ul>${ms}</ul>` : '<p class="muted">未发现超过阈值的明显失误。</p>'}
     ${rp.falsePositives ? `<p class="muted">⚠️ ${rp.falsePositives} 处低精度误报已自动排除（复查后未达失误阈值）。</p>` : ''}
     ${sug ? '<h3>针对性训练建议</h3><ul>' + sug + '</ul>' : ''}
@@ -490,7 +492,7 @@ async function applyRangeTable() {
       <td>${p.avgPointsLost ?? '—'}</td>
       <td>${p.top1Rate != null ? Math.round(p.top1Rate * 100) + '%' : '—'}</td>
       <td>${p.top3Rate != null ? Math.round(p.top3Rate * 100) + '%' : '—'}</td>
-      <td>${p.difficultyLabel || '—'}</td>
+      <td>${p.difficulty != null ? p.difficulty + ' <span class="qmark" onclick="showTip(event, \'复杂度 = 该棋手每手面对的候选着法平均数量（与最优解相差 1 目以内的候选数）。数值越大说明局面分支越多、越难抉择；与段位评分（平均目损）是两个不同维度。\')">❓</span>' : '—'}</td>
       <td><span class="badge">${p.rank}</span></td>
     </tr>`;
   $('dataTable').innerHTML = `
@@ -586,6 +588,33 @@ window.editGenItem = (i) => {
   const it = lastGenItems[i];
   if (!it || !it.stones) { alert('该题数据不可编辑（请刷新后重试）'); return; }
   openEditor({ mode: 'new', item: it });
+};
+
+// 轻提示 + 问号气泡
+function toast(msg) {
+  let t = $('toast');
+  if (!t) {
+    t = document.createElement('div');
+    t.id = 'toast';
+    document.body.appendChild(t);
+  }
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(t._timer);
+  t._timer = setTimeout(() => t.classList.remove('show'), 2200);
+}
+window.showTip = (e, text) => {
+  let b = $('tipBubble');
+  if (!b) {
+    b = document.createElement('div');
+    b.id = 'tipBubble';
+    document.body.appendChild(b);
+  }
+  b.textContent = text;
+  b.style.left = Math.min(window.innerWidth - 240, e.clientX - 100) + 'px';
+  b.style.top = (e.clientY + 18) + 'px';
+  b.classList.add('show');
+  setTimeout(() => b.classList.remove('show'), 6000);
 };
 
 // ---------- 题目编辑器 ----------

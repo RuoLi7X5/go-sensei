@@ -8,6 +8,87 @@ const THEMES = {
   slate: { board: '#9db4d0', line: '#2e3d4f', border: '#1d2a38', text: '#1d2a38' },
 };
 
+// 围棋规则引擎（试下模式用）：提子、禁入点（自杀）、劫
+export class GoRules {
+  constructor(size, stones = []) {
+    this.size = size;
+    this.grid = Array.from({ length: size }, () => Array(size).fill(null));
+    for (const s of stones) this.grid[s.y][s.x] = s.c;
+    this.history = [this.hash()];
+  }
+  get(x, y) {
+    if (x < 0 || y < 0 || x >= this.size || y >= this.size) return undefined;
+    return this.grid[y][x];
+  }
+  neighbors(x, y) {
+    return [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]]
+      .filter(([a, b]) => a >= 0 && b >= 0 && a < this.size && b < this.size);
+  }
+  group(x, y) {
+    const c = this.get(x, y);
+    if (!c) return [];
+    const seen = new Set([`${x},${y}`]);
+    const stack = [[x, y]];
+    const out = [];
+    while (stack.length) {
+      const [a, b] = stack.pop();
+      out.push([a, b]);
+      for (const [na, nb] of this.neighbors(a, b)) {
+        const k = `${na},${nb}`;
+        if (!seen.has(k) && this.get(na, nb) === c) {
+          seen.add(k);
+          stack.push([na, nb]);
+        }
+      }
+    }
+    return out;
+  }
+  liberties(x, y) {
+    const libs = new Set();
+    for (const [a, b] of this.group(x, y)) {
+      for (const [na, nb] of this.neighbors(a, b)) {
+        if (this.get(na, nb) === null) libs.add(`${na},${nb}`);
+      }
+    }
+    return [...libs].map((k) => k.split(',').map(Number));
+  }
+  stones() {
+    const out = [];
+    for (let y = 0; y < this.size; y++) {
+      for (let x = 0; x < this.size; x++) {
+        if (this.grid[y][x]) out.push({ x, y, c: this.grid[y][x] });
+      }
+    }
+    return out;
+  }
+  hash() {
+    return this.grid.map((r) => r.map((c) => c || '.').join('')).join('/');
+  }
+  play(color, x, y) {
+    if (this.get(x, y) !== null) return { ok: false, reason: 'occupied', msg: '该点已有棋子' };
+    const b = new GoRules(this.size, this.stones());
+    b.history = this.history;
+    b.grid[y][x] = color;
+    let captured = [];
+    for (const [nx, ny] of b.neighbors(x, y)) {
+      const c = b.get(nx, ny);
+      if (c && c !== color && b.liberties(nx, ny).length === 0) {
+        const g = b.group(nx, ny);
+        captured = captured.concat(g);
+        for (const [gx, gy] of g) b.grid[gy][gx] = null;
+      }
+    }
+    if (b.liberties(x, y).length === 0) return { ok: false, reason: 'suicide', msg: '禁入点：落子后己方无气（自杀禁手）' };
+    // 劫：落子后局面与两步前完全相同 → 立即回提禁止
+    const h = b.hash();
+    if (this.history.length >= 2 && this.history[this.history.length - 2] === h) {
+      return { ok: false, reason: 'ko', msg: '打劫：不能立即回提，需先找劫材' };
+    }
+    b.history = [...this.history, h];
+    return { ok: true, board: b, captured, msg: captured.length ? `提掉对方 ${captured.length} 子` : null };
+  }
+}
+
 export function createBoard(container, { size = 19, stones = [], theme = 'classic', onPlace = null, crop = true, px = 480 } = {}) {
   const T = THEMES[theme] || THEMES.classic;
   const grid = new Map(); // "x,y" -> 'B'|'W'

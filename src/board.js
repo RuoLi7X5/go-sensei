@@ -112,9 +112,9 @@ export function renderSvg({
   if (candidates.length > 0) {
     const topWr = candidates[0].winrate ?? 0;
     const tierColor = (c) => {
-      if (c.order === 0) return '#0b6b33'; // 1 选最深，唯一
+      if (c.order === 0) return '#0a5c2c'; // 1 选最深，唯一
       const d = (topWr - (c.winrate ?? 0)) * 100;
-      return d <= 10 ? '#2d9e52' : '#79d397'; // 与1选差≤10点次之，其余最浅
+      return d <= 10 ? '#2f9e44' : '#a8e063'; // 与1选差≤10点次之，其余最浅
     };
     let cv = '';
     for (const c of candidates) {

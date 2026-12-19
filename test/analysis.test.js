@@ -29,7 +29,7 @@ test('引擎参数 allowlist', () => {
 test('报告构建', () => {
   const moves = [];
   for (let i = 1; i <= 200; i++) {
-    moves.push({ no: i, color: i % 2 ? 'B' : 'W', x: 3, y: 3, vertex: 'D16', pointsLost: i % 50 === 0 ? 3 : 0.3, winrateLoss: 0.01, bestVertex: 'Q4', pv: '' });
+    moves.push({ no: i, color: i % 2 ? 'B' : 'W', x: 3, y: 3, vertex: 'D16', pointsLost: i % 50 === 0 ? 3 : 0.3, winrateLoss: i % 50 === 0 ? 0.3 : 0.01, winrateBefore: 0.7, winrateAfter: 0.4, bestVertex: 'Q4', pv: '' });
   }
   const rp = buildReport({ id: 1, black: '黑', white: '白', result: 'B+R', komi: 7.5, size: 19 }, moves);
   assert.equal(rp.game.moves, 200);
@@ -37,18 +37,18 @@ test('报告构建', () => {
   assert.equal(rp.phases.opening.moves, 32);   // 200 手按比例：布局 1-32
   assert.equal(rp.phases.middlegame.moves, 96); // 中盘 33-128
   assert.equal(rp.phases.endgame.moves, 72);    // 官子 129-200
-  assert.ok(rp.mistakes.length >= 1 && rp.mistakes.length <= 5);
-  assert.equal(rp.mistakes[0].pointsLost, 3);
+  assert.ok(rp.mistakes.length >= 1 && rp.mistakes.length <= 10);
+  assert.equal(rp.mistakes[0].winrateLoss, 30);
 });
 
 test('失误复查分类：确认/修正/误报', () => {
-  const mk = (no, loss, verified) => ({ no, color: 'B', x: 3, y: 3, vertex: 'D16', pointsLost: loss, winrateLoss: 0, bestVertex: 'Q4', pv: '', verifiedLoss: verified, verifiedBest: 'Q4', verifiedPv: '' });
+  const mk = (no, loss, verified, wr = 0.3) => ({ no, color: 'B', x: 3, y: 3, vertex: 'D16', pointsLost: loss, winrateLoss: wr, winrateBefore: 0.7, winrateAfter: 0.4, bestVertex: 'Q4', pv: '', verifiedLoss: verified, verifiedBest: 'Q4', verifiedPv: '' });
   const moves = [
     mk(1, 3.0, 2.8),   // 差值 0.2 ≤ max(0.5, 1.8) → 确认
     mk(2, 3.0, 6.5),   // 实测更大 → 修正
     mk(3, 3.0, 0.4),   // 实测 < 阈值(1.8) → 误报
   ];
-  for (let i = 4; i <= 200; i++) moves.push(mk(i, 0.2, null));
+  for (let i = 4; i <= 200; i++) moves.push(mk(i, 0.2, null, 0));
   const rp = buildReport({ id: 1, black: '黑', white: '白', result: 'B+R', komi: 7.5, size: 19 }, moves);
   assert.equal(rp.mistakes.length, 2);       // 误报被排除
   assert.equal(rp.falsePositives, 1);
