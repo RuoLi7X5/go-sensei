@@ -33,6 +33,7 @@ export async function analyzeGame({
   gpuType = '1x',
   onProgress = () => {},     // {done, total, pass, tier}
   onPass = () => {},         // 每遍完成（用于实时持久化）
+  onZero = null,             // 首遍初始局面（空盘第 0 手）分析完成回调
   signal = null,
   collector = null,          // 结果数组引用（外部持久化用）
 } = {}) {
@@ -48,6 +49,9 @@ export async function analyzeGame({
     // 一遍：从初始局面逐手分析；结束回退到起点供下一遍加深
     const doPass = async (maxVisits) => {
       let prevInfo = await analyzeLiveOne(engine, 'B', { maxVisits, timeoutMs: timeoutMsPerMove });
+      if (pass === 1 && onZero) {
+        try { onZero(prevInfo); } catch {}
+      }
       for (let i = 0; i < total; i++) {
         if (signal?.aborted) throw new Error('任务已取消');
         if (deadline && Date.now() > deadline) throw new BudgetExceeded(`超过预算上限 ${maxBudgetYuan} 元，分析中止`);

@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { initDb, getDb, createUser, getUser, verifyPassword, createSession, sessionUser,
   setZhiziToken, getZhiziState, addGame, getGame, listGames, saveMoves, saveReport, getReport,
   setGameStatus, addProblem, rateProblem, listProblems, updateProblemMeta, deleteProblem, saveRechecks,
-  updateUserSettings, changePassword, userStats, createSet, listSets, updateMoveDeep, updateMoveView, clearAnalysis,
+  updateUserSettings, changePassword, userStats, createSet, listSets, updateMoveDeep, updateMoveView, clearAnalysis, upsertMoveZero,
   createGameSet, listGameSets, updateGameSet, deleteGame } from './db.js';
 import { extractGame } from './sgf.js';
 import { sendCode, fastLogin, balance as zhiziBalance } from './zhizi/rest.js';
@@ -84,6 +84,22 @@ async function drainQueue() {
       gpuType: job.gpuType,
       onProgress: (p) => { job.progress = { ...p, phase: 'analyze' }; },
       onPass: () => persist('partial'),
+      onZero: (info) => {
+        const rec = {
+          no: 0,
+          visits: info.visits || 0,
+          scoreLead: info.scoreLead ?? null,
+          scoreMean: info.scoreMean ?? null,
+          scoreStdev: info.scoreStdev ?? null,
+          pv: (info.pv || []).slice(0, 10).join(' '),
+          topMoves: JSON.stringify((info.candidates || []).slice(0, 10).map((c) => ({
+            move: c.move, winrate: c.winrate, scoreLead: c.scoreLead, order: c.order,
+            pv: (c.pv || []).slice(0, 6).join(' '), prior: c.prior ?? null, visits: c.visits ?? 0,
+          }))),
+        };
+        job.moveZero = rec;
+        if (game.set_id != null) upsertMoveZero(game.id, rec);
+      },
       collector: latest,
       signal: job.signal.signal,
     });
@@ -268,6 +284,7 @@ async function livePositionLoop(job, game, latest) {
       try {
         let next = 'B';
         const cmds = [];
+        const abs = [];   // 绝对重放（从空盘），回退时使用
         if (view.kind === 'board') {
           const N = Math.max(0, Math.min(Number(view.move || 0), game.moves.length));
           if (mode === 'try' && trySnap) {
@@ -293,11 +310,16 @@ async function livePositionLoop(job, game, latest) {
               boardIdx++;
             }
           }
+          for (let i = 0; i < N; i++) {
+            const mv = game.moves[i];
+            abs.push(`play ${mv.color} ${mv.pass ? 'pass' : gtpVertex(mv.x, mv.y, game.size)}`);
+          }
           const nm = N < game.moves.length ? game.moves[N].color : null;
           next = nm ? nm : (N % 2 === 0 ? 'B' : 'W');
         } else {
           const stones = Array.isArray(view.stones) ? view.stones : [];
           next = view.next === 'W' ? 'W' : 'B';
+          for (const s of stones) abs.push(`play ${s.c} ${gtpVertex(s.x, s.y, game.size)}`);
           if (mode === 'board') {
             if (!sameStones(stones, boardStonesAt(boardIdx))) {
               cmds.push('clear_board');
@@ -349,10 +371,10 @@ async function livePositionLoop(job, game, latest) {
           if (confirmed) analysisOn = true;
         }
         if (!confirmed) {
-          // 回退：全量重同步（等待式命令，冷态 45ms/条）
+          // 回退：绝对重放（等待式命令，从空盘开始，不受相对增量影响）
           console.log('[live] 快路径失败，全量重同步');
           await engine.syncPosition({ size: game.size, komi: normalizeKomi(game.komi), moves: [], setupB: [], setupW: [] });
-          for (const c of cmds) await engine.cmd(c);
+          for (const c of abs) await engine.cmd(c);
           await engine.cmd(`kata-analyze ${next} 2`);
           analysisOn = true;
           boardIdx = view.kind === 'board' ? Math.max(0, Math.min(Number(view.move || 0), game.moves.length)) : null;
@@ -671,7 +693,8 @@ app.post('/api/jobs/:id/stop', async (req) => {
   if (!job) return fail(404, '任务不存在');
   if (job.status === 'queued' || job.status === 'running') {
     job.signal.abort();
-    job.status = 'stopping';
+    job.status = 'stopped';          // 立即标记：UI 下个轮询即显示已停止
+    job.error = '已手动停止（保留当前深度数据）';
     return { ok: true };
   }
   return { ok: false, msg: '任务已结束' };
@@ -735,6 +758,15 @@ app.get('/api/games/:id/board.svg', async (req, reply) => {
         if (j.gameId === game.id && j.latestMoves && j.latestMoves[n - 1]) {
           topStr = j.latestMoves[n - 1].topMoves;
           break;
+        }
+      }
+      if (!topStr && n === 0) {
+        // 空盘第 0 手：会话内存记录（未存库棋谱）
+        for (const j of jobs.values()) {
+          if (j.gameId === game.id && j.moveZero) {
+            topStr = j.moveZero.topMoves;
+            break;
+          }
         }
       }
     }

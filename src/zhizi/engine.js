@@ -154,7 +154,7 @@ export class ZhiziEngine {
   async stopLive() {
     if (this._streaming) {
       this._streaming = false;
-      try { await this.cmd('stop', 5000); } catch {}
+      this.cmdNoWait('stop');   // 不等待：随后 close 直接断开，stop 往返不阻塞停止
     }
   }
 

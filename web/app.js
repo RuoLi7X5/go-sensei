@@ -337,10 +337,11 @@ function pushFocus() {
   if (!jobId) return;
   api(`/api/jobs/${jobId}/focus`, { method: 'PUT', body: JSON.stringify({ move: curMove }) }).catch(() => {});
 }
-$('btnFirst').onclick = () => { curMove = 0; showBoard(); pushFocus(); };
-$('btnPrev').onclick = () => { curMove = Math.max(0, curMove - 1); showBoard(); pushFocus(); };
-$('btnNext').onclick = () => { curMove = Math.min(totalMoves, curMove + 1); showBoard(); pushFocus(); };
-$('btnLast').onclick = () => { curMove = totalMoves; showBoard(); pushFocus(); };
+// 试下模式中导航：先结束试下回到原盘面，再前进后退
+$('btnFirst').onclick = () => { endTry(); curMove = 0; showBoard(); pushFocus(); };
+$('btnPrev').onclick = () => { endTry(); curMove = Math.max(0, curMove - 1); showBoard(); pushFocus(); };
+$('btnNext').onclick = () => { endTry(); curMove = Math.min(totalMoves, curMove + 1); showBoard(); pushFocus(); };
+$('btnLast').onclick = () => { endTry(); curMove = totalMoves; showBoard(); pushFocus(); };
 
 // ---------- 试下模式：点击盘面立即落子 ----------
 let tryPollGen = 0;
@@ -360,7 +361,6 @@ async function enterTryAt(gx, gy) {
     tryColor = pos.moveCount % 2 === 0 ? 'B' : 'W';   // 跟随实际轮次
     tryRules = new GoRules(pos.size, pos.stones);
     $('boardImg').classList.add('hidden');
-    $('moveBar').classList.add('hidden');
     $('tryBar').classList.remove('hidden');
     const div = document.createElement('div');
     div.id = 'tryBoardDiv';
@@ -401,17 +401,18 @@ async function pushTryFocus() {
     if (c && c.list && c.list.length && tryBoard) tryBoard.setCandidates(c.list);
   }
 }
-$('btnEndTry').onclick = () => {
+function endTry() {
+  if (!tryBoard) return;
   tryPollGen++;
   const d = $('tryBoardDiv');
   if (d) d.remove();
   tryBoard = null;
   curMove = tryEntryMove; // 回到进入试下前的盘面
   $('boardImg').classList.remove('hidden');
-  $('moveBar').classList.remove('hidden');
   $('tryBar').classList.add('hidden');
   showBoard();
-};
+}
+$('btnEndTry').onclick = endTry;
 
 function setAnalyzeBtn(running) {
   const b = $('btnAnalyze');
@@ -422,6 +423,10 @@ $('btnAnalyze').onclick = async () => {
   if (!curGame) return;
   if (jobId) {
     try { await api(`/api/jobs/${jobId}/stop`, { method: 'POST' }); } catch (e) { alert(e.message); }
+    // 乐观更新：立即显示已停止并恢复按钮
+    $('jobInfo').textContent = '任务状态：已停止';
+    setAnalyzeBtn(false);
+    jobId = null;
     return;
   }
   try {

@@ -241,6 +241,14 @@ export function updateMoveView(gameId, no, f) {
     f.visits ?? null, f.scoreLead ?? null, f.scoreMean ?? null, f.scoreStdev ?? null,
     f.pv ?? null, f.topMoves ?? null, gameId, no);
 }
+
+// 第 0 手（空盘）候选记录：供空盘推荐显示
+export function upsertMoveZero(gameId, f) {
+  getDb().prepare(`INSERT OR REPLACE INTO moves (id, game_id, move_no, color, vertex, visits, score_lead, score_mean, score_stdev, pv, top_moves)
+    VALUES (COALESCE((SELECT id FROM moves WHERE game_id = ? AND move_no = 0), NULL), ?, 0, 'B', '', ?, ?, ?, ?, ?, ?)`)
+    .run(gameId, gameId, f.visits ?? null, f.scoreLead ?? null, f.scoreMean ?? null, f.scoreStdev ?? null,
+      f.pv ?? null, f.topMoves ?? null);
+}
 export function getReport(gameId) {
   const r = getDb().prepare('SELECT * FROM reports WHERE game_id = ?').get(gameId);
   return r ? JSON.parse(r.json) : null;
