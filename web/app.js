@@ -386,20 +386,21 @@ function placeTry(x, y) {
 async function pushTryFocus() {
   if (!jobId || !tryRules) return;
   const gen = ++tryPollGen;
-  api(`/api/jobs/${jobId}/try`, { method: 'PUT', body: JSON.stringify({ stones: tryRules.stones(), next: tryColor }) }).catch(() => {});
+  const putRes = await api(`/api/jobs/${jobId}/try`, { method: 'PUT', body: JSON.stringify({ stones: tryRules.stones(), next: tryColor }) }).catch(() => null);
+  const wantSeq = putRes && putRes.seq;   // 只接受本次落子后的新候选，旧候选不再回刷
   // 快帧轮询（150ms）→ 空闲加深轮询（800ms）
   for (let i = 0; i < 10 && tryBoard && tryPollGen === gen; i++) {
     await new Promise((r) => setTimeout(r, 150));
     if (!tryBoard || tryPollGen !== gen) return;
     const c = await api(`/api/jobs/${jobId}/try-candidates`).catch(() => null);
-    if (c && c.list && c.list.length && tryBoard) tryBoard.setCandidates(c.list);
+    if (c && c.list && c.list.length && c.seq === wantSeq && tryBoard) tryBoard.setCandidates(c.list);
   }
   // 持续计算轮询：只要试下模式未结束，推荐选点持续刷新（换序/进出前十实时可见）
   while (tryBoard && tryPollGen === gen) {
     await new Promise((r) => setTimeout(r, 800));
     if (!tryBoard || tryPollGen !== gen) return;
     const c = await api(`/api/jobs/${jobId}/try-candidates`).catch(() => null);
-    if (c && c.list && c.list.length && tryBoard) tryBoard.setCandidates(c.list);
+    if (c && c.list && c.list.length && c.seq === wantSeq && tryBoard) tryBoard.setCandidates(c.list);
   }
 }
 function endTry() {

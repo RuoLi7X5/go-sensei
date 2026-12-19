@@ -82,7 +82,11 @@ async function drainQueue() {
       timeoutMsPerMove: job.timeoutMs,
       maxBudgetYuan: job.maxBudgetYuan,
       gpuType: job.gpuType,
-      onProgress: (p) => { job.progress = { ...p, phase: 'analyze' }; },
+      onProgress: (p) => {
+        job.progress = { ...p, phase: 'analyze' };
+        // 首遍每 50 手生成一次初步报告（不等全盘跑完，数据随深入实时调整）
+        if (p.pass === 1 && p.done % 50 === 0 && p.done < p.total) persist('partial');
+      },
       onPass: () => persist('partial'),
       onZero: (info) => {
         const rec = {
@@ -738,6 +742,7 @@ app.get('/api/games/:id/board.svg', async (req, reply) => {
   for (const j of jobs.values()) {
     if (j.gameId === game.id && (j.status === 'running' || j.status === 'stopping') && j.liveView
         && j.liveView.kind === 'board' && j.liveView.move === n && j.liveCandidates
+        && j.liveCandidates.seq === j.liveViewSeq
         && Date.now() - (j.liveCandidates.ts || 0) < 8000) {
       liveCands = j.liveCandidates.list;
       break;

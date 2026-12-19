@@ -156,6 +156,7 @@ export function createBoard(container, { size = 19, stones = [], theme = 'classi
       const topWr = cands[0].winrate ?? 0;
       for (const c of cands) {
         if (c.x < ox || c.y < oy || c.x >= ox + n || c.y >= oy + n) continue;
+        if (grid.has(`${c.x},${c.y}`)) continue;   // 已有棋子的点不画候选（防重合）
         const col = c.order === 0 ? '#1e90d4'
           : ((topWr - (c.winrate ?? 0)) * 100 <= 10 ? '#2f9e44' : '#a8e063');
         out += `<circle cx="${X(c.x)}" cy="${Y(c.y)}" r="${r * 0.98}" fill="${col}" fill-opacity="0.9"/>`;
