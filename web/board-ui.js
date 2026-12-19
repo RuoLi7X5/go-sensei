@@ -22,7 +22,7 @@ export function createBoard(container, { size = 19, stones = [], theme = 'classi
       const ys = list.map((s) => s.y);
       ox = Math.max(0, Math.min(...xs) - 1);
       oy = Math.max(0, Math.min(...ys) - 1);
-      n = Math.max(Math.max(...xs), Math.max(...ys)) - Math.min(ox, oy) + 2;
+      n = Math.max(Math.max(...xs) - ox, Math.max(...ys) - oy) + 2;
       if (n < 5) n = 5;
       if (ox + n > size) ox = size - n;
       if (oy + n > size) oy = size - n;

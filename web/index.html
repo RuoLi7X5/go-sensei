@@ -43,11 +43,10 @@
             </select>
             <label><input type="checkbox" id="recheckSel" checked> 失误高精度复查</label>
             <button id="btnAnalyze" class="primary">开始分析</button>
-            <button id="btnTry">✏️ 试下</button>
           </div>
         </div>
-        <div class="boardwrap" id="boardWrap"><img id="boardImg" alt="棋盘" src=""></div>
-        <div class="row center">
+        <div class="boardwrap" id="boardWrap"><img id="boardImg" alt="棋盘（点击进入试下）" src="" title="点击盘面进入试下"></div>
+        <div class="row center" id="moveBar">
           <button id="btnFirst">⏮</button>
           <button id="btnPrev">◀</button>
           <span id="moveInfo" class="muted"></span>
@@ -72,10 +71,24 @@
 
       <div class="card">
         <h2>我的棋谱 <span id="gameCount" class="muted"></span></h2>
+        <p class="muted">← 向右滑动棋谱可保存到棋谱库或删除</p>
         <div id="gameList"></div>
         <div class="row center" id="gamePager"></div>
       </div>
     </section>
+
+    <div class="card hidden" id="gameSetModal">
+      <h2>保存棋谱到棋谱库</h2>
+      <div class="row">
+        <select id="gsSetSel"></select>
+        <input id="gsNewName" placeholder="新建棋谱库名称">
+        <button id="gsNew">新建</button>
+      </div>
+      <div class="row">
+        <button id="gsSave" class="primary">保存</button>
+        <button id="gsCancel">取消</button>
+      </div>
+    </div>
 
     <!-- ============ 题目训练 ============ -->
     <section id="tab-problems" class="tab">

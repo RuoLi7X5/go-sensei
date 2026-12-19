@@ -98,7 +98,8 @@ export function playerMetrics(list) {
   // 吻合度：以 10 目为基准的贴合度（0-100，越高越贴合 KataGo）
   const agreement = avgLoss != null ? Math.max(0, Math.min(100, Math.round(100 * (1 - avgLoss / 10)))) : null;
   // 难度：该方每手面对的候选复杂度（KataGo 3 目内候选数的平均值 → 1-5 档）
-  const difficulty = candAvg != null ? (candAvg < 1.5 ? 1 : candAvg < 2.5 ? 2 : candAvg < 4 ? 3 : candAvg < 6 ? 4 : 5) : null;
+  // 阈值重校准（与段位量级对齐：3k 水平对局通常 2-4 个候选 → 中等/困难）
+  const difficulty = candAvg != null ? (candAvg < 1 ? 1 : candAvg < 2 ? 2 : candAvg < 4 ? 3 : candAvg < 6 ? 4 : 5) : null;
   return {
     moves: n,
     avgPointsLost: avgLoss != null ? round2(avgLoss) : null,

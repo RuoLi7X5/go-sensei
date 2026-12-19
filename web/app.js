@@ -13,6 +13,9 @@ let lastGenItems = [];
 let curSetId = null;
 let edMode = null, edBoard = null, edColor = 'B';
 let tryBoard = null, tryColor = 'B';
+let tryEntryMove = 0;
+let gameSets = [];
+let gsTarget = null;
 
 async function api(path, opts = {}) {
   const headers = {};
@@ -182,6 +185,7 @@ async function refreshGames() {
   if (!token) return;
   try {
     gameListCache = await api('/api/games');
+    if (gameSets.length === 0) await loadGameSets();
     renderGamePage();
     $('gameCount').textContent = `（共 ${gameListCache.length} 盘）`;
   } catch (e) {}
@@ -191,19 +195,107 @@ function renderGamePage() {
   gamePage = Math.min(gamePage, pages - 1);
   const statusText = { imported: '已导入', analyzed: '已分析', partial: '部分分析' };
   const slice = gameListCache.slice(gamePage * PAGE_SIZE, (gamePage + 1) * PAGE_SIZE);
+  const setName = (sid) => {
+    const s = gameSets.find((x) => x.id === sid);
+    return s ? s.name : '';
+  };
   $('gameList').innerHTML = slice.map((g) => {
     const m = g.meta || {};
-    return `<div class="gameitem ${g.id === curGame ? 'open' : ''}">
-      <span style="flex:1;min-width:0"><b>${g.name || '棋谱'}</b><br><span class="muted">${m.black} vs ${m.white} · ${m.moves} 手 · ${statusText[g.status] || g.status}</span></span>
-      <button class="openBtn" data-id="${g.id}">打开</button></div>`;
+    const sname = g.set_id ? setName(g.set_id) : '';
+    return `<div class="gswipe ${g.id === curGame ? 'open' : ''}" data-id="${g.id}">
+      <div class="gactions">
+        <button class="gsave" data-id="${g.id}">保存</button>
+        <button class="gdel danger" data-id="${g.id}">删除</button>
+      </div>
+      <div class="gmain ${g.id === curGame ? 'open' : ''}">
+        <div class="gameitem">
+          <span style="flex:1;min-width:0"><b>${g.name || '棋谱'}</b><br><span class="muted">${m.black} vs ${m.white} · ${m.moves} 手 · ${statusText[g.status] || g.status}${sname ? ' · ' + sname : ''}</span></span>
+          <button class="openBtn" data-id="${g.id}">打开</button>
+        </div>
+      </div>
+    </div>`;
   }).join('') || '<p class="muted">暂无棋谱，先在上方导入。</p>';
   document.querySelectorAll('.openBtn').forEach((b) => b.onclick = () => openGame(Number(b.dataset.id)));
+  document.querySelectorAll('.gsave').forEach((b) => b.onclick = (e) => { e.stopPropagation(); openGameSetModal(Number(b.dataset.id)); });
+  document.querySelectorAll('.gdel').forEach((b) => b.onclick = async (e) => {
+    e.stopPropagation();
+    const id = Number(b.dataset.id);
+    if (!confirm('确定删除这盘棋谱（含分析数据）？')) return;
+    try {
+      await api(`/api/games/${id}`, { method: 'DELETE' });
+      if (curGame === id) { curGame = null; $('boardCard').classList.add('hidden'); $('reportCard').classList.add('hidden'); }
+      refreshGames();
+    } catch (err) { alert(err.message); }
+  });
+  document.querySelectorAll('.gswipe').forEach((w) => attachSwipe(w));
   $('gamePager').innerHTML = pages > 1
     ? `<button id="pgPrev">上一页</button><span class="muted">${gamePage + 1}/${pages}</span><button id="pgNext">下一页</button>`
     : '';
   const pgPrev = $('pgPrev'), pgNext = $('pgNext');
   if (pgPrev) pgPrev.onclick = () => { gamePage--; renderGamePage(); };
   if (pgNext) pgNext.onclick = () => { gamePage++; renderGamePage(); };
+}
+
+function attachSwipe(w) {
+  let startX = 0, base = 0, dragging = false;
+  const main = w.querySelector('.gmain');
+  w.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('button')) return;
+    startX = e.clientX;
+    base = w.classList.contains('open') ? -124 : 0;
+    dragging = true;
+  });
+  w.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    const dx = Math.max(-130, Math.min(30, e.clientX - startX + base));
+    main.style.transform = `translateX(${dx}px)`;
+  });
+  w.addEventListener('pointerup', (e) => {
+    if (!dragging) return;
+    dragging = false;
+    const dx = e.clientX - startX + base;
+    const open = dx < -50;
+    w.classList.toggle('open', open);
+    main.style.transform = '';
+  });
+}
+
+// ---------- 棋谱库（保存/新建）----------
+async function openGameSetModal(gameId) {
+  gsTarget = gameId;
+  const r = await api('/api/game-sets');
+  gameSets = r.sets;
+  $('gsSetSel').innerHTML = '<option value="">默认棋谱库（' + r.defaultCount + ' 盘）</option>'
+    + r.sets.map((s) => `<option value="${s.id}">${s.name}（${s.cnt} 盘）</option>`).join('');
+  $('gsNewName').value = '';
+  $('gameSetModal').classList.remove('hidden');
+}
+$('gsCancel').onclick = () => { $('gameSetModal').classList.add('hidden'); };
+$('gsNew').onclick = async () => {
+  const name = $('gsNewName').value.trim();
+  if (!name) { alert('请输入棋谱库名称'); return; }
+  try {
+    const r = await api('/api/game-sets', { method: 'POST', body: JSON.stringify({ name }) });
+    $('gsNewName').value = '';
+    await openGameSetModal(gsTarget);
+    $('gsSetSel').value = String(r.id);
+  } catch (e) { alert(e.message); }
+};
+$('gsSave').onclick = async () => {
+  if (gsTarget == null) return;
+  try {
+    await api(`/api/games/${gsTarget}`, { method: 'PUT', body: JSON.stringify({ setId: $('gsSetSel').value ? Number($('gsSetSel').value) : null }) });
+    $('gameSetModal').classList.add('hidden');
+    await loadGameSets();
+    refreshGames();
+  } catch (e) { alert(e.message); }
+};
+async function loadGameSets() {
+  if (!token) return;
+  try {
+    const r = await api('/api/game-sets');
+    gameSets = r.sets;
+  } catch (e) {}
 }
 
 async function openGame(id) {
@@ -244,13 +336,15 @@ $('btnNext').onclick = () => { curMove = Math.min(totalMoves, curMove + 1); show
 $('btnLast').onclick = () => { curMove = totalMoves; showBoard(); };
 
 // ---------- 试下模式：点击盘面自由落子 ----------
-$('btnTry').onclick = async () => {
+$('boardImg').onclick = enterTry;
+async function enterTry() {
   if (!curGame) return;
   try {
+    tryEntryMove = curMove;
     const pos = await api(`/api/games/${curGame}/stones?move=${curMove}`);
     tryColor = 'B';
     $('boardImg').classList.add('hidden');
-    $('btnTry').classList.add('hidden');
+    $('moveBar').classList.add('hidden');
     $('tryBar').classList.remove('hidden');
     const div = document.createElement('div');
     div.id = 'tryBoardDiv';
@@ -267,14 +361,16 @@ $('btnTry').onclick = async () => {
     });
     $('tryHint').textContent = '轮到黑方';
   } catch (e) { alert(e.message); }
-};
+}
 $('btnEndTry').onclick = () => {
   const d = $('tryBoardDiv');
   if (d) d.remove();
   tryBoard = null;
+  curMove = tryEntryMove; // 回到进入试下前的盘面
   $('boardImg').classList.remove('hidden');
+  $('moveBar').classList.remove('hidden');
   $('tryBar').classList.add('hidden');
-  $('btnTry').classList.remove('hidden');
+  showBoard();
 };
 
 function setAnalyzeBtn(running) {
@@ -309,6 +405,11 @@ async function pollJob(id) {
     refreshGames();
     return;
   }
+  // 实时跟随：盘面自动前进到最新分析手，展示该手前 10 选覆盖
+  if (j.progress.phase !== 'recheck' && j.progress.done > 0 && j.progress.done !== curMove) {
+    curMove = j.progress.done;
+    showBoard();
+  }
   setTimeout(() => pollJob(id), 2500);
 }
 
@@ -329,7 +430,7 @@ function renderReport(rp, status) {
   }).join('');
   const sug = (rp.suggestions || []).map((s) => `<li><b>${s.title}</b>：${s.reason}</li>`).join('');
   $('reportBody').innerHTML = `
-    ${status === 'partial' ? '<div class="report-note">⚠ 部分分析（任务被中止/预算到限），以下基于已完成手数。</div>' : ''}
+    ${status === 'partial' ? `<div class="report-note">⚠ 部分分析：该盘分析曾被中途停止（手动停止或预算到限），以下基于已完成的 ${rp.game.analyzed} / ${rp.game.moves} 手。重新点「开始分析」可补全。</div>` : ''}
     <h3>对局数据</h3>
     <div class="row">
       <select id="rangeSel">

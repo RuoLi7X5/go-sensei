@@ -6,7 +6,8 @@ import { dirname, join } from 'node:path';
 import { initDb, getDb, createUser, getUser, verifyPassword, createSession, sessionUser,
   setZhiziToken, getZhiziState, addGame, getGame, listGames, saveMoves, saveReport, getReport,
   setGameStatus, addProblem, rateProblem, listProblems, updateProblemMeta, deleteProblem, saveRechecks,
-  updateUserSettings, changePassword, userStats, createSet, listSets } from './db.js';
+  updateUserSettings, changePassword, userStats, createSet, listSets,
+  createGameSet, listGameSets, updateGameSet, deleteGame } from './db.js';
 import { extractGame } from './sgf.js';
 import { sendCode, fastLogin, balance as zhiziBalance } from './zhizi/rest.js';
 import { analyzeGame, recheckMoves, BudgetExceeded } from './analysis/engine-runner.js';
@@ -23,7 +24,7 @@ import { problemToSgf } from './problems/sgf-export.js';
 import { ZhiziEngine } from './zhizi/engine.js';
 import { fetchSocketToken } from './zhizi/rest.js';
 import { buildArgs } from './zhizi/config.js';
-import { validateProblemWithEngine, adjustedDifficulty, DIFFICULTY_LABELS } from './problems/kata-validate.js';
+import { validateProblemWithEngine, adjustedDifficulty, DIFFICULTY_LABELS, gtpToXY } from './problems/kata-validate.js';
 import sharp from 'sharp';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -299,6 +300,36 @@ app.get('/api/games', async (req) => {
   return listGames(user.id).map((g) => ({ ...g, meta: JSON.parse(g.meta || '{}') }));
 });
 
+// 棋谱库（与题目库同结构）
+app.get('/api/game-sets', async (req) => {
+  const user = requireUser(req);
+  return { sets: listGameSets(user.id), defaultCount: getDb().prepare('SELECT COUNT(*) n FROM games WHERE user_id = ? AND set_id IS NULL').get(user.id).n };
+});
+
+app.post('/api/game-sets', async (req) => {
+  const user = requireUser(req);
+  const { name } = req.body || {};
+  if (!name || !String(name).trim()) return fail(400, '棋谱库名称必填');
+  const id = createGameSet(user.id, String(name).trim().slice(0, 30));
+  return { id, name: String(name).trim() };
+});
+
+app.put('/api/games/:id', async (req) => {
+  const user = requireUser(req);
+  const { setId } = req.body || {};
+  const game = getGame(Number(req.params.id), user.id);
+  if (!game) return fail(404, '棋谱不存在');
+  updateGameSet(game.id, user.id, setId ?? null);
+  return { ok: true };
+});
+
+app.delete('/api/games/:id', async (req) => {
+  const user = requireUser(req);
+  const n = deleteGame(Number(req.params.id), user.id);
+  if (n === 0) return fail(404, '棋谱不存在或不属于你');
+  return { ok: true };
+});
+
 app.post('/api/games/:id/analyze', async (req) => {
   const user = requireUser(req);
   const game = getGame(Number(req.params.id), user.id);
@@ -355,11 +386,26 @@ app.get('/api/games/:id/board.svg', async (req, reply) => {
     if (!m.pass) stones.push({ x: m.x, y: m.y, c: m.color });
   }
   const last = n > 0 && !g.moves[n - 1].pass ? { x: g.moves[n - 1].x, y: g.moves[n - 1].y } : null;
+  // 前 10 选覆盖（实时选点推荐）：取自该手分析结果，仅落在空点上
+  let candidates = [];
+  const row = getDb().prepare('SELECT top_moves FROM moves WHERE game_id = ? AND move_no = ?').get(game.id, n);
+  if (row && row.top_moves) {
+    const tops = safeParse(row.top_moves) || [];
+    const onlyMove = tops[0] && tops[1] && ((tops[0].winrate ?? 0) - (tops[1].winrate ?? 0)) * 100 >= 80;
+    if (!onlyMove) {
+      const occupied = new Set(stones.map((s) => `${s.x},${s.y}`));
+      candidates = tops.slice(0, 10).map((c) => {
+        const [x, y] = gtpToXY(c.move, g.size);
+        return { x, y, order: c.order ?? 0, winrate: c.winrate };
+      }).filter((c) => c.x != null && !occupied.has(`${c.x},${c.y}`));
+    }
+  }
   const svg = renderSvg({
     size: g.size, stones, last, px: 560,
     caption: `第 ${n} 手 / 共 ${g.moves.length} 手`,
     theme: user.board_style || 'classic',
     stoneStyle: req.query.stone === 'convex' ? 'convex' : 'flat',
+    candidates,
   });
   return reply.type('image/svg+xml').send(svg);
 });

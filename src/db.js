@@ -80,6 +80,12 @@ export function initDb(path = 'data/go-sensei.db') {
       name TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+    CREATE TABLE IF NOT EXISTS game_sets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      name TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
     CREATE TABLE IF NOT EXISTS ratings (
       problem_id INTEGER NOT NULL,
       user_id INTEGER NOT NULL,
@@ -116,6 +122,8 @@ function migrate(d) {
   const ucols = new Set(d.prepare('PRAGMA table_info(users)').all().map((c) => c.name));
   if (!ucols.has('theme')) d.exec('ALTER TABLE users ADD COLUMN theme TEXT DEFAULT \'light\'');
   if (!ucols.has('board_style')) d.exec('ALTER TABLE users ADD COLUMN board_style TEXT DEFAULT \'classic\'');
+  const gcols = new Set(d.prepare('PRAGMA table_info(games)').all().map((c) => c.name));
+  if (!gcols.has('set_id')) d.exec('ALTER TABLE games ADD COLUMN set_id INTEGER');
 }
 
 export function getDb() {
@@ -180,7 +188,7 @@ export function getGame(id, userId) {
   return row;
 }
 export function listGames(userId) {
-  return getDb().prepare('SELECT id, name, status, created_at, meta FROM games WHERE user_id = ? ORDER BY id DESC LIMIT 200').all(userId);
+  return getDb().prepare('SELECT id, name, status, created_at, meta, set_id FROM games WHERE user_id = ? ORDER BY id DESC LIMIT 500').all(userId);
 }
 export function saveMoves(gameId, moves) {
   const ins = getDb().prepare(`INSERT INTO moves (game_id, move_no, color, vertex, phase, visits, winrate_loss, points_lost, points_lost_lead, score_lead, score_mean, best_vertex, best_pv, pv, top_moves, played_rank, cand_count)
@@ -293,6 +301,26 @@ export function userStats(userId) {
 export function createSet(userId, name) {
   const r = getDb().prepare('INSERT INTO problem_sets (user_id, name) VALUES (?, ?)').run(userId, name);
   return Number(r.lastInsertRowid);
+}
+
+export function createGameSet(userId, name) {
+  const r = getDb().prepare('INSERT INTO game_sets (user_id, name) VALUES (?, ?)').run(userId, name);
+  return Number(r.lastInsertRowid);
+}
+export function listGameSets(userId) {
+  return getDb().prepare(`
+    SELECT s.*, (SELECT COUNT(*) FROM games g WHERE g.set_id = s.id AND g.user_id = s.user_id) AS cnt
+    FROM game_sets s WHERE s.user_id = ? ORDER BY s.id`).all(userId);
+}
+export function updateGameSet(id, userId, setId) {
+  getDb().prepare('UPDATE games SET set_id = ? WHERE id = ? AND user_id = ?').run(setId, id, userId);
+}
+export function deleteGame(id, userId) {
+  const g = getDb().prepare('SELECT id FROM games WHERE id = ? AND user_id = ?').get(id, userId);
+  if (!g) return 0;
+  getDb().prepare('DELETE FROM moves WHERE game_id = ?').run(id);
+  getDb().prepare('DELETE FROM reports WHERE game_id = ?').run(id);
+  return getDb().prepare('DELETE FROM games WHERE id = ?').run(id).changes;
 }
 export function listSets(userId) {
   return getDb().prepare(`

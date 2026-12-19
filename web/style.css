@@ -82,6 +82,7 @@ button:active { opacity: 0.8; }
 .badge.big { font-size: 22px; padding: 3px 14px; }
 .boardwrap { max-width: 480px; margin: 8px auto; }
 .boardwrap img { width: 100%; height: auto; border-radius: 8px; display: block; }
+.boardwrap img:not(.hidden) { cursor: pointer; }
 .boardhead { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
 .phase { flex: 1; min-width: 92px; background: var(--bg); border: 1px solid var(--card-border); border-radius: 9px; padding: 8px; text-align: center; font-size: 13px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; }
@@ -112,6 +113,11 @@ details .ans img { margin-top: 6px; }
 .libtoolbar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 6px; }
 .libtoolbar select { padding: 5px 8px; font-size: 13px; }
 .libtoolbar button { padding: 5px 9px; font-size: 12.5px; }
+.gswipe { position: relative; overflow: hidden; border-radius: 8px; margin: 4px 0; }
+.gswipe .gmain { background: var(--card); padding: 9px 6px; position: relative; z-index: 1; transition: transform 0.18s; touch-action: pan-y; }
+.gswipe .gactions { position: absolute; right: 0; top: 0; bottom: 0; display: flex; gap: 4px; padding: 6px; }
+.gswipe .gactions button { padding: 6px 12px; }
+.gswipe.open .gmain { transform: translateX(-124px); }
 .report-note { background: var(--bg); border-radius: 8px; padding: 8px 10px; margin: 8px 0; font-size: 13px; }
 .tablewrap { overflow-x: auto; margin: 8px 0; }
 #dataTable { border-collapse: collapse; width: 100%; font-size: 13px; }

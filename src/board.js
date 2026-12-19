@@ -27,6 +27,7 @@ export function renderSvg({
   crop = false,           // 只渲染棋子的最小包围盒（外扩 1 格）
   theme = 'classic',      // classic | bamboo | slate
   stoneStyle = 'flat',    // flat | convex
+  candidates = [],        // 前 10 选覆盖：{x, y, order, winrate}（绿色圆 + 序号）
 } = {}) {
   const THEMES = {
     classic: { board: '#dcb35c', line: '#5b3a1a', border: '#3a2410', star: '#3a2410', text: '#3a2410' },
@@ -41,7 +42,7 @@ export function renderSvg({
     const ys = stones.map((s) => s.y);
     ox = Math.max(0, Math.min(...xs) - 1);
     oy = Math.max(0, Math.min(...ys) - 1);
-    n = Math.max(Math.max(...xs), Math.max(...ys)) - Math.min(ox, oy) + 2;
+    n = Math.max(Math.max(...xs) - ox, Math.max(...ys) - oy) + 2; // 各轴独立包围盒
     if (n < 5) n = 5;
     if (ox + n > size) ox = size - n;
     if (oy + n > size) oy = size - n;
@@ -107,6 +108,19 @@ export function renderSvg({
     ls += `<text x="${X(lb.x)}" y="${Y(lb.y) + cell * 0.12}" font-size="${cell * 0.42}" text-anchor="middle" fill="${lb.c === 'W' ? '#000' : '#fff'}" font-weight="bold">${lb.text}</text>`;
   }
   parts.push(`<g>${ls}</g>`);
+  // 前 10 选推荐覆盖（绿圆，三档深浅，右上角序号）
+  if (candidates.length > 0) {
+    const tierColor = (o) => (o === 0 ? '#0b6b33' : o <= 4 ? '#2d9e52' : '#79d397');
+    let cv = '';
+    for (const c of candidates) {
+      if (c.x < ox || c.y < oy || c.x >= ox + n || c.y >= oy + n) continue;
+      const col = tierColor(c.order ?? 0);
+      cv += `<circle cx="${X(c.x)}" cy="${Y(c.y)}" r="${r * 0.98}" fill="${col}" fill-opacity="0.88" stroke="#ffffff" stroke-width="1.5"/>`;
+      cv += `<circle cx="${X(c.x) + r * 0.52}" cy="${Y(c.y) - r * 0.52}" r="${r * 0.34}" fill="#ffffff" stroke="${col}" stroke-width="1"/>`;
+      cv += `<text x="${X(c.x) + r * 0.52}" y="${Y(c.y) - r * 0.52 + r * 0.13}" font-size="${cell * 0.3}" text-anchor="middle" font-weight="bold" fill="${col}">${(c.order ?? 0) + 1}</text>`;
+    }
+    parts.push(`<g>${cv}</g>`);
+  }
   if (caption) {
     parts.push(`<text x="${px / 2}" y="${px - pad * 0.28}" font-size="${cell * 0.3}" text-anchor="middle" fill="${T.text}">${caption}</text>`);
   }
