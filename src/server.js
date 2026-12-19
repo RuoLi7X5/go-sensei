@@ -55,12 +55,16 @@ async function drainQueue() {
     const game = u ? getGame(job.gameId, u.id) : null;
     if (!game) return null;
     const g = extractGame(game.sgf);
-    saveMoves(game.id, done);
     const report = buildReport({ ...g, id: game.id, black: g.black, white: g.white, result: g.result, size: g.size, komi: g.komi }, done);
     report.savedAt = Date.now();
-    saveReport(game.id, report);
-    setGameStatus(game.id, status);
     job.report = report;
+    job.latestMoves = done;
+    // 仅「已保存到棋谱库」的棋谱落库；未保存的只存会话内存（刷新即消失）
+    if (game.set_id != null) {
+      saveMoves(game.id, done);
+      saveReport(game.id, report);
+      setGameStatus(game.id, status);
+    }
     return { game, g, moves: done, report };
   };
   try {
@@ -102,7 +106,7 @@ async function drainQueue() {
           gpuType: job.gpuType, maxVisits: 200, signal: job.signal.signal,
           onProgress: (p) => { job.progress = { ...p, phase: 'recheck' }; },
         });
-        saveRechecks(game.id, rechecks);
+        if (game.set_id != null) saveRechecks(game.id, rechecks);
         const vm = new Map(rechecks.map((r) => [r.no, r]));
         for (const m of moves) {
           const v = vm.get(m.no);
@@ -117,8 +121,10 @@ async function drainQueue() {
         job.progress = { done: targets.length, total: targets.length, phase: 'recheck' };
       }
     }
-    saveReport(game.id, report);
-    setGameStatus(game.id, 'analyzed');
+    if (game.set_id != null) {
+      saveReport(game.id, report);
+      setGameStatus(game.id, 'analyzed');
+    }
     job.status = 'done';
     job.report = report;
   } catch (e) {
@@ -148,7 +154,7 @@ async function drainQueue() {
             game: saved.g, userToken: zz2.user_token, targetMoves: targets,
             gpuType: job.gpuType, maxVisits: 200,
           });
-          saveRechecks(job.gameId, rechecks);
+          if (saved.game.set_id != null) saveRechecks(job.gameId, rechecks);
           const vm = new Map(rechecks.map((r) => [r.no, r]));
           for (const m of saved.moves) {
             const v = vm.get(m.no);
@@ -156,7 +162,7 @@ async function drainQueue() {
           }
           const rep2 = buildReport({ ...saved.g, id: job.gameId, black: saved.g.black, white: saved.g.white, result: saved.g.result, size: saved.g.size, komi: saved.g.komi }, saved.moves);
           rep2.savedAt = Date.now();
-          saveReport(job.gameId, rep2);
+          if (saved.game.set_id != null) saveReport(job.gameId, rep2);
           job.report = rep2;
         }
       } catch {}
@@ -185,13 +191,14 @@ function startJob({ token, gameId, tiers, continuous, maxMoves, timeoutMs, maxBu
 // 流水化（playLive 模式）后 29ms 内出新 info；因此绝不要显式 stop。
 async function livePositionLoop(job, game, latest) {
   let engine = null;
-  let boardIdx = 0;        // 引擎当前在棋谱第几手之后
-  let mode = 'board';      // board | try
+  let boardIdx = 0;
+  let mode = 'board';
   let trySnap = null;
   let lastViewSeq = 0;
-  let curView = null;      // 引擎当前停驻的视角（回写用）
-  let curSeq = 0;          // 引擎当前分析对应的视角序号
-  let firstView = true;    // 首个视角用全等待模式（空闲时 45ms 且最可靠）
+  let curView = null;
+  let curSeq = 0;
+  let firstView = true;
+  let analysisOn = false;   // 引擎是否正在分析（空命令视角时需手动启动）
   const connect = async () => {
     const user = sessionUser(job.token);
     const zz = getZhiziState(user.id);
@@ -215,11 +222,14 @@ async function livePositionLoop(job, game, latest) {
   };
   const sameStones = (a, b) => a.length === b.length && a.every((s) => b.some((p) => p.x === s.x && p.y === s.y && p.c === s.c));
   try {
+    // 连接带重试（平台拥塞期间反复尝试，直到成功或任务结束）
     console.log('[live] 开始连接引擎…');
-    await connect().catch((e) => console.log('[live] 连接失败:', e.message || e));
+    while (!engine && !job.signal.signal.aborted && !job.stopFocus) {
+      await connect().catch((e) => console.log('[live] 连接失败（8 秒后重试）:', e.message || e));
+      if (!engine) await new Promise((r) => setTimeout(r, 8000));
+    }
     if (!engine) return;
     console.log('[live] 引擎已连接，开始监听');
-    // 常驻监听：分析永续，候选与当前手数据持续刷新（节流 300ms）
     let lastPush = 0;
     let candMap = new Map();
     engine.addInfoListener((info) => {
@@ -252,6 +262,7 @@ async function livePositionLoop(job, game, latest) {
       if (!vs || vs === lastViewSeq || !job.liveView) continue;
       lastViewSeq = vs;
       const view = job.liveView;
+      console.log('[live] 视角 seq=' + vs, view.kind === 'board' ? 'move=' + view.move : 'try');
       const t0 = Date.now();
       try {
         let next = 'B';
@@ -282,7 +293,6 @@ async function livePositionLoop(job, game, latest) {
             }
           }
           const nm = N < game.moves.length ? game.moves[N].color : null;
-          // 第 N 手之后的局面轮到谁：看第 N+1 手的颜色；无着法时按手数奇偶
           next = nm ? nm : (N % 2 === 0 ? 'B' : 'W');
         } else {
           const stones = Array.isArray(view.stones) ? view.stones : [];
@@ -311,29 +321,45 @@ async function livePositionLoop(job, game, latest) {
             trySnap = stones.map((s) => ({ ...s }));
           }
         }
+        // ---- 执行：快路径（流水 + 末条确认），失败则全量重同步（等待式，最可靠） ----
+        const emitPipelined = () => {
+          for (let i = 0; i + 1 < cmds.length; i++) engine.cmdNoWait(cmds[i]);
+        };
+        const lastCmd = cmds.length ? cmds[cmds.length - 1] : null;
+        let confirmed = true;
+        if (cmds.length === 0) {
+          // 局面未变（就地试下/空盘/重复视角）：若分析未启动则启动
+          if (!analysisOn) {
+            console.log('[live] 空命令视角，启动分析 next=' + next);
+            await engine.cmd(`kata-analyze ${next} 2`);
+            analysisOn = true;
+          }
+        } else if (lastCmd === 'undo') {
+          emitPipelined();
+          await engine.undoLive(next).catch(() => { confirmed = false; });
+          if (confirmed) analysisOn = true;
+        } else if (lastCmd === 'clear_board') {
+          emitPipelined();
+          await engine.clearLive(next).catch(() => { confirmed = false; });
+          if (confirmed) analysisOn = true;
+        } else {
+          emitPipelined();
+          await engine.playLive(lastCmd, next).catch(() => { confirmed = false; });
+          if (confirmed) analysisOn = true;
+        }
+        if (!confirmed) {
+          // 回退：全量重同步（等待式命令，冷态 45ms/条）
+          console.log('[live] 快路径失败，全量重同步');
+          await engine.syncPosition({ size: game.size, komi: normalizeKomi(game.komi), moves: [], setupB: [], setupW: [] });
+          for (const c of cmds) await engine.cmd(c);
+          await engine.cmd(`kata-analyze ${next} 2`);
+          analysisOn = true;
+          boardIdx = view.kind === 'board' ? Math.max(0, Math.min(Number(view.move || 0), game.moves.length)) : null;
+        }
+        // 位置确认后才打上新视角标记（避免旧位置候选混入新序号）
         curView = view;
         curSeq = vs;
         candMap.clear();
-        // 前 N-1 条流水化；最后一条 + 重启分析（playLive 模式，29ms 级）
-        if (firstView) {
-          // 首视角：引擎空闲，全等待模式最稳（cfg4 实测 45ms）
-          for (const c of cmds) await engine.cmd(c);
-          await engine.cmd(`kata-analyze ${next} 2`);
-          firstView = false;
-        } else {
-          for (let i = 0; i + 1 < cmds.length; i++) engine.cmdNoWait(cmds[i]);
-          if (cmds.length > 0) {
-            const lastCmd = cmds[cmds.length - 1];
-            if (lastCmd === 'undo' || lastCmd === 'clear_board') {
-              engine.cmdNoWait(lastCmd);
-              engine.cmdNoWait(`kata-analyze ${next} 2`);
-            } else {
-              engine.playLive(lastCmd, next).catch(() => {});
-            }
-          } else {
-            // 局面未变：分析仍在原局面运行，无需重启
-          }
-        }
         job.liveViewLatency = Date.now() - t0;
       } catch (e) {
         console.log('[live] 失败:', e.message || e);
@@ -654,6 +680,12 @@ app.get('/api/games/:id/report', async (req) => {
   const user = requireUser(req);
   const game = getGame(Number(req.params.id), user.id);
   if (!game) return fail(404, '棋谱不存在');
+  // 未保存到棋谱库的棋谱：分析数据只存会话内存（刷新后消失，重新分析）
+  for (const j of jobs.values()) {
+    if (j.gameId === game.id && j.report) {
+      return { status: j.status === 'done' ? 'analyzed' : 'partial', report: j.report, live: true };
+    }
+  }
   return { status: game.status, report: getReport(game.id) };
 });
 
@@ -681,7 +713,8 @@ app.get('/api/games/:id/board.svg', async (req, reply) => {
   let liveCands = null;
   for (const j of jobs.values()) {
     if (j.gameId === game.id && (j.status === 'running' || j.status === 'stopping') && j.liveView
-        && j.liveView.kind === 'board' && j.liveView.move === n && j.liveCandidates) {
+        && j.liveView.kind === 'board' && j.liveView.move === n && j.liveCandidates
+        && Date.now() - (j.liveCandidates.ts || 0) < 8000) {
       liveCands = j.liveCandidates.list;
       break;
     }
@@ -692,9 +725,20 @@ app.get('/api/games/:id/board.svg', async (req, reply) => {
       .filter((c) => !occupied.has(`${c.x},${c.y}`))
       .map((c, i) => ({ x: c.x, y: c.y, winrate: c.winrate, order: i }));
   } else {
+    // 数据库 → 会话内存（未保存棋谱库的棋谱）
+    let topStr = null;
     const row = getDb().prepare('SELECT top_moves FROM moves WHERE game_id = ? AND move_no = ?').get(game.id, n);
-    if (row && row.top_moves) {
-      const tops = filterCandidates(safeParse(row.top_moves));
+    if (row && row.top_moves) topStr = row.top_moves;
+    else {
+      for (const j of jobs.values()) {
+        if (j.gameId === game.id && j.latestMoves && j.latestMoves[n - 1]) {
+          topStr = j.latestMoves[n - 1].topMoves;
+          break;
+        }
+      }
+    }
+    if (topStr) {
+      const tops = filterCandidates(safeParse(topStr));
       const onlyMove = tops[0] && tops[1] && ((tops[0].winrate ?? 0) - (tops[1].winrate ?? 0)) * 100 >= 80;
       if (!onlyMove) {
         const occupied = new Set(stones.map((s) => `${s.x},${s.y}`));
@@ -770,7 +814,19 @@ app.get('/api/games/:id/moves', async (req) => {
   if (!user) return fail(401, '请先登录');
   const game = getGame(Number(req.params.id), user.id);
   if (!game) return fail(404, '棋谱不存在');
-  const rows = getDb().prepare('SELECT * FROM moves WHERE game_id = ? ORDER BY move_no').all(game.id);
+  let rows = getDb().prepare('SELECT * FROM moves WHERE game_id = ? ORDER BY move_no').all(game.id);
+  if (rows.length === 0) {
+    // 未保存棋谱库的棋谱：会话内存数据
+    for (const j of jobs.values()) {
+      if (j.gameId === game.id && j.latestMoves && j.latestMoves.length) {
+        rows = j.latestMoves.map((m) => ({ move_no: m.no, color: m.color, vertex: m.vertex, phase: m.phase,
+          points_lost: m.pointsLost, best_vertex: m.bestVertex, played_rank: m.playedRank,
+          cand_count: m.candCount, score_stdev: m.scoreStdev, top_moves: m.topMoves,
+          verified_loss: m.verifiedLoss, verified_best: m.verifiedBest }));
+        break;
+      }
+    }
+  }
   return rows.map((m) => ({
     no: m.move_no, color: m.color, vertex: m.vertex, phase: m.phase,
     pointsLost: m.points_lost, bestVertex: m.best_vertex, playedRank: m.played_rank,
@@ -788,7 +844,17 @@ app.get('/api/games/:id/table', async (req) => {
   if (!game) return fail(404, '棋谱不存在');
   const from = Math.max(1, Number(req.query.from) || 1);
   const to = Math.min(9999, Number(req.query.to) || 9999);
-  const rows = getDb().prepare('SELECT * FROM moves WHERE game_id = ? ORDER BY move_no').all(game.id);
+  let rows = getDb().prepare('SELECT * FROM moves WHERE game_id = ? ORDER BY move_no').all(game.id);
+  if (rows.length === 0) {
+    for (const j of jobs.values()) {
+      if (j.gameId === game.id && j.latestMoves && j.latestMoves.length) {
+        rows = j.latestMoves.map((m) => ({ move_no: m.no, color: m.color, vertex: m.vertex, phase: m.phase,
+          points_lost: m.pointsLost, best_vertex: m.bestVertex, played_rank: m.playedRank,
+          cand_count: m.candCount, score_stdev: m.scoreStdev, top_moves: m.topMoves }));
+        break;
+      }
+    }
+  }
   const inRange = rows.filter((m) => m.move_no >= from && m.move_no <= to)
     .map((m) => ({ ...m, no: m.move_no, color: m.color, vertex: m.vertex, phase: m.phase,
       pointsLost: m.points_lost, bestVertex: m.best_vertex, playedRank: m.played_rank, candCount: m.cand_count, scoreStdev: m.score_stdev,
@@ -1048,7 +1114,7 @@ app.setErrorHandler((err, req, reply) => {
 
 export function startServer() {
   return app.listen({ port: PORT, host: '0.0.0.0' }).then(() => {
-    console.log(`go-sensei 已启动: http://127.0.0.1:${PORT}`);
+    console.log(`go-sensei 已启动 (build v20): http://127.0.0.1:${PORT} pid=${process.pid}`);
   });
 }
 export function stopServer() {

@@ -428,6 +428,10 @@ $('btnAnalyze').onclick = async () => {
     jobId = r.jobId;
     setAnalyzeBtn(true);
     $('jobInfo').textContent = '排队中…';
+    // 立即清空旧报告/候选显示，进入全新分析状态
+    $('reportCard').classList.add('hidden');
+    $('candPanel').innerHTML = '';
+    showBoard();
     pollJob(r.jobId);
   } catch (e) { alert(e.message); }
 };

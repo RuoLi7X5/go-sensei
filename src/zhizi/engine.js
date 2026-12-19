@@ -205,6 +205,39 @@ export class ZhiziEngine {
     this._streaming = true;
   }
 
+  // 回退/清盘 + 重启分析（与 playLive 同模式：等命令确认，桥接器自动停旧分析）
+  async undoLive(nextMover, intervalCs = 2) {
+    const id = this._cmdId();
+    const ack = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('GTP 超时: undo')); }, 30000);
+      this.pending.set(id, {
+        resolve: (v) => { clearTimeout(timer); resolve(v); },
+        reject: (e) => { clearTimeout(timer); reject(e); },
+      });
+    });
+    this.socket.emit('stdin', `${id} undo\n`);
+    const id2 = this._cmdId();
+    this.socket.emit('stdin', `${id2} kata-analyze ${nextMover} ${intervalCs}\n`);
+    await ack;
+    this._streaming = true;
+  }
+
+  async clearLive(nextMover, intervalCs = 2) {
+    const id = this._cmdId();
+    const ack = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('GTP 超时: clear_board')); }, 30000);
+      this.pending.set(id, {
+        resolve: (v) => { clearTimeout(timer); resolve(v); },
+        reject: (e) => { clearTimeout(timer); reject(e); },
+      });
+    });
+    this.socket.emit('stdin', `${id} clear_board\n`);
+    const id2 = this._cmdId();
+    this.socket.emit('stdin', `${id2} kata-analyze ${nextMover} ${intervalCs}\n`);
+    await ack;
+    this._streaming = true;
+  }
+
   // 等待全部落子确认（遍末调用；任一失败即抛错）
   async flushAcks() {
     const acks = this._pendingAcks;
