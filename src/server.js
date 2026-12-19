@@ -47,7 +47,21 @@ async function drainQueue() {
   running = true;
   job.status = 'running';
   job.progress = { done: 0, total: 0, phase: 'connect' };
-  let collected = [];
+  const latest = [];
+  const persist = (status = 'partial') => {
+    const done = latest.filter(Boolean);
+    if (!done.length) return null;
+    const u = sessionUser(job.token);
+    const game = u ? getGame(job.gameId, u.id) : null;
+    if (!game) return null;
+    const g = extractGame(game.sgf);
+    saveMoves(game.id, done);
+    const report = buildReport({ ...g, id: game.id, black: g.black, white: g.white, result: g.result, size: g.size, komi: g.komi }, done);
+    saveReport(game.id, report);
+    setGameStatus(game.id, status);
+    job.report = report;
+    return { game, g, moves: done, report };
+  };
   try {
     const user = sessionUser(job.token);
     const zz = getZhiziState(user.id);
@@ -57,19 +71,21 @@ async function drainQueue() {
     const moves = await analyzeGame({
       game: g,
       userToken: zz.user_token,
-      maxVisits: job.maxVisits,
+      tiers: job.tiers,
+      continuous: job.continuous,
       maxMoves: job.maxMoves,
       timeoutMsPerMove: job.timeoutMs,
       maxBudgetYuan: job.maxBudgetYuan,
       gpuType: job.gpuType,
       onProgress: (p) => { job.progress = { ...p, phase: 'analyze' }; },
-      collector: collected,
+      onPass: () => persist('partial'),
+      collector: latest,
       signal: job.signal.signal,
     });
-    saveMoves(game.id, moves);
-    let report = buildReport({ ...g, id: game.id, black: g.black, white: g.white, result: g.result, size: g.size, komi: g.komi }, moves);
+    const saved = persist('analyzed');
+    let report = saved ? saved.report : null;
     // 失误手高精度复查（默认开启；每盘最多 5 手 × 200 visits）
-    if (job.recheck !== false && report.mistakes.length > 0) {
+    if (report && job.recheck !== false && report.mistakes.length > 0) {
       const targets = report.mistakes.slice(0, 5).map((mk) => {
         const m = moves.find((x) => x.no === mk.no);
         return m ? { no: m.no, color: m.color, x: m.x, y: m.y, pass: m.pass } : null;
@@ -100,34 +116,53 @@ async function drainQueue() {
     job.status = 'done';
     job.report = report;
   } catch (e) {
-    job.status = job.signal.aborted ? 'stopped' : 'error';
-    job.error = job.signal.aborted ? '已手动停止' : (e.message || String(e));
-    // 保留已分析完成的部分
-    try {
-      if (collected.length > 0) {
-        const u = sessionUser(job.token);
-        const game = u ? getGame(job.gameId, u.id) : null;
-        if (game) {
-          const g = extractGame(game.sgf);
-          saveMoves(game.id, collected);
-          const report = buildReport({ ...g, id: game.id, black: g.black, white: g.white, result: g.result, size: g.size, komi: g.komi }, collected);
-          saveReport(game.id, report);
-          setGameStatus(game.id, 'partial');
-          job.report = report;
-          job.partial = true;
+    // 停止/预算/错误：保留已完成各遍的数据
+    const saved = persist('partial');
+    if (job.signal.aborted) {
+      job.status = 'stopped';
+      job.error = '已手动停止（保留当前深度数据）';
+      if (saved) setGameStatus(job.gameId, 'analyzed');
+    } else {
+      job.status = 'error';
+      job.error = e.message || String(e);
+    }
+    // 停止时也对最新失误做复查
+    if (saved && job.recheck !== false && saved.report && saved.report.mistakes.length > 0) {
+      try {
+        const u2 = sessionUser(job.token);
+        const zz2 = getZhiziState(u2.id);
+        const targets = saved.report.mistakes.slice(0, 5).map((mk) => {
+          const m = saved.moves.find((x) => x.no === mk.no);
+          return m ? { no: m.no, color: m.color, x: m.x, y: m.y, pass: m.pass } : null;
+        }).filter(Boolean);
+        if (targets.length && zz2 && zz2.user_token) {
+          job.progress = { done: 0, total: targets.length, phase: 'recheck' };
+          const rechecks = await recheckMoves({
+            game: saved.g, userToken: zz2.user_token, targetMoves: targets,
+            gpuType: job.gpuType, maxVisits: 200,
+          });
+          saveRechecks(job.gameId, rechecks);
+          const vm = new Map(rechecks.map((r) => [r.no, r]));
+          for (const m of saved.moves) {
+            const v = vm.get(m.no);
+            if (v) { m.verifiedLoss = v.verifiedLoss; m.verifiedBest = v.bestVertex; m.verifiedPv = v.bestPv; }
+          }
+          const rep2 = buildReport({ ...saved.g, id: job.gameId, black: saved.g.black, white: saved.g.white, result: saved.g.result, size: saved.g.size, komi: saved.g.komi }, saved.moves);
+          saveReport(job.gameId, rep2);
+          job.report = rep2;
         }
-      }
-    } catch {}
+      } catch {}
+    }
   } finally {
     running = false;
     drainQueue();
   }
 }
 
-function startJob({ token, gameId, maxVisits, maxMoves, timeoutMs, maxBudgetYuan, gpuType, recheck }) {
+function startJob({ token, gameId, tiers, continuous, maxMoves, timeoutMs, maxBudgetYuan, gpuType, recheck }) {
   const id = `${gameId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const job = {
-    id, token, gameId, maxVisits, maxMoves, timeoutMs, maxBudgetYuan, gpuType, recheck,
+    id, token, gameId, tiers, continuous, maxMoves, timeoutMs, maxBudgetYuan, gpuType, recheck,
     status: 'queued', progress: { done: 0, total: 0 }, report: null, error: null,
     signal: new AbortController(),
   };
@@ -337,12 +372,21 @@ app.post('/api/games/:id/analyze', async (req) => {
   const user = requireUser(req);
   const game = getGame(Number(req.params.id), user.id);
   if (!game) return fail(404, '棋谱不存在');
-  const { maxVisits = 50, maxMoves = null, timeoutMs = 8000, maxBudgetYuan = null, gpuType = '1x', recheck = true } = req.body || {};
+  const { mode = 'std', maxVisits = null, maxMoves = null, timeoutMs = 8000, maxBudgetYuan = null, gpuType = '1x', recheck = true } = req.body || {};
+  // 多遍推进档位：快速=预览20+800；标准=+4500；深度=+8000 后持续加深（不设上限）
+  const MODES = {
+    fast: { tiers: [20, 800], continuous: false },
+    std: { tiers: [20, 800, 4500], continuous: false },
+    deep: { tiers: [20, 800, 4500, 8000], continuous: true },
+  };
+  const m = MODES[mode] || MODES.std;
+  const tiers = maxVisits ? [20, Math.max(50, Number(maxVisits))] : m.tiers;
   const auth = req.headers.authorization || '';
   const job = startJob({
     token: auth.startsWith('Bearer ') ? auth.slice(7) : null,
     gameId: game.id,
-    maxVisits: Math.max(10, Math.min(500, Number(maxVisits))),
+    tiers,
+    continuous: maxVisits ? false : m.continuous,
     maxMoves: maxMoves ? Math.max(1, Number(maxMoves)) : null,
     timeoutMs: Math.max(1000, Math.min(60000, Number(timeoutMs))),
     maxBudgetYuan: maxBudgetYuan ? Number(maxBudgetYuan) : null,

@@ -61,6 +61,8 @@ export function extractGame(text) {
       komi = neg ? -k : k;
     }
   }
+  // 中国规则贴子（如 3.75 子）→ 贴目 ×2（3.75子 = 7.5目）
+  if (Number.isFinite(komi) && komi > 0 && komi < 5) komi *= 2;
   const handicap = num(data.HA) ?? 0;
   const app = (data.AP || []).map((v) => String(v)).join(' ');
   const flip = /foxwq/i.test(app);

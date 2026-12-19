@@ -23,7 +23,7 @@ test('SGF 手数与坐标', () => {
 });
 
 test('贴目解析：中文平台省略小数点写法', () => {
-  assert.equal(extractGame('(;SZ[19]KM[375];B[aa])').komi, 3.75);
+  assert.equal(extractGame('(;SZ[19]KM[375];B[aa])').komi, 7.5); // 3.75 子 = 7.5 目
   assert.equal(extractGame('(;SZ[19]KM[75];B[aa])').komi, 7.5);
   assert.equal(extractGame('(;SZ[19]KM[7.5];B[aa])').komi, 7.5);
   assert.equal(extractGame('(;SZ[19]KM[6.5];B[aa])').komi, 6.5);

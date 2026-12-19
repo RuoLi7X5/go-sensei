@@ -25,6 +25,7 @@ export class ZhiziEngine {
     this._infoHandler = null;
     this._seq = 0;
     this._streaming = false;
+    this._pendingAcks = [];
   }
 
   addInfoListener(fn) {
@@ -174,8 +175,23 @@ export class ZhiziEngine {
     this.socket.emit('stdin', `${id} ${text}\n`);
     const id2 = this._cmdId();
     this.socket.emit('stdin', `${id2} kata-analyze ${nextMover} ${intervalCs}\n`);
-    await ack;
+    this._pendingAcks.push(ack);   // 流水线：不逐手等待，遍末统一校验
     this._streaming = true;
+  }
+
+  // 等待全部落子确认（遍末调用；任一失败即抛错）
+  async flushAcks() {
+    const acks = this._pendingAcks;
+    this._pendingAcks = [];
+    if (acks.length) await Promise.all(acks);
+  }
+
+  // 回退 n 手（每遍结束后回到初始局面），并复位分析流标记
+  async undoNTimes(n) {
+    for (let i = 0; i < n; i++) {
+      await this.cmd('undo');
+    }
+    this._streaming = false;
   }
 
   // 同步一套局面（含摆子/让子），随后可开始分析

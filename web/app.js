@@ -388,7 +388,7 @@ $('btnAnalyze').onclick = async () => {
     return;
   }
   try {
-    const r = await api(`/api/games/${curGame}/analyze`, { method: 'POST', body: JSON.stringify({ maxVisits: Number($('visitsSel').value), recheck: $('recheckSel').checked }) });
+    const r = await api(`/api/games/${curGame}/analyze`, { method: 'POST', body: JSON.stringify({ mode: $('visitsSel').value, recheck: $('recheckSel').checked }) });
     jobId = r.jobId;
     setAnalyzeBtn(true);
     $('jobInfo').textContent = '排队中…';
@@ -405,7 +405,8 @@ async function pollJob(id) {
       : '分析中',
     done: '完成', stopped: '已停止', stopping: '停止中…', error: '出错',
   };
-  $('jobInfo').textContent = `任务状态：${stTxt[j.status] || j.status}${j.status === 'running' && j.progress.phase === 'analyze' ? '（' + j.progress.done + '/' + j.progress.total + ' 手）' : j.status === 'running' && j.progress.phase === 'recheck' ? '（' + j.progress.done + '/' + j.progress.total + ' 手）' : ''}`
+  const passTxt = j.progress.phase === 'analyze' && j.progress.pass ? `（第 ${j.progress.pass} 遍 · 每手 ${j.progress.tier} visits · ${j.progress.done}/${j.progress.total} 手）` : j.status === 'running' && j.progress.phase === 'recheck' ? '（' + j.progress.done + '/' + j.progress.total + ' 手）' : '';
+  $('jobInfo').textContent = `任务状态：${stTxt[j.status] || j.status}${passTxt}`
     + (j.error && j.status !== 'stopped' ? '｜' + j.error : '');
   if (j.status === 'done' || j.status === 'error' || j.status === 'stopped') {
     jobId = null;
