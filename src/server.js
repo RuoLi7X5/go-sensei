@@ -10,7 +10,7 @@ import { initDb, getDb, createUser, getUser, verifyPassword, createSession, sess
   createGameSet, listGameSets, updateGameSet, deleteGame } from './db.js';
 import { extractGame } from './sgf.js';
 import { sendCode, fastLogin, balance as zhiziBalance } from './zhizi/rest.js';
-import { analyzeGame, recheckMoves, BudgetExceeded, buildMoveRecord, normalizeKomi } from './analysis/engine-runner.js';
+import { analyzeGame, recheckMoves, BudgetExceeded, buildMoveRecord, normalizeKomi, fetchTokenRetry } from './analysis/engine-runner.js';
 import { buildReport, playerMetrics } from './analysis/report.js';
 import { generateProblems, needsValidation } from './problems/generator.js';
 import { renderSvg, gtpVertex } from './board.js';
@@ -195,7 +195,7 @@ async function livePositionLoop(job, game, latest) {
   const connect = async () => {
     const user = sessionUser(job.token);
     const zz = getZhiziState(user.id);
-    const { token, socketIOURL } = await fetchSocketToken(zz.user_token, buildArgs({ gpuType: job.gpuType }));
+    const { token, socketIOURL } = await fetchTokenRetry(zz.user_token, job.gpuType);
     engine = await new ZhiziEngine({ token, socketIOURL }).connect();
     await engine.syncPosition({ size: game.size, komi: normalizeKomi(game.komi), moves: [], setupB: game.setupB || [], setupW: game.setupW || [] });
     boardIdx = 0;

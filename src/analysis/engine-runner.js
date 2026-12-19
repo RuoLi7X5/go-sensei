@@ -8,6 +8,20 @@ import { phaseOf } from './phases.js';
 
 export class BudgetExceeded extends Error {}
 
+// 获取会话令牌（带重试与友好错误提示：平台/网络故障时不再暴露底层 fetch failed）
+export async function fetchTokenRetry(userToken, gpuType, attempts = 2) {
+  let lastErr = null;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await fetchSocketToken(userToken, buildArgs({ gpuType }));
+    } catch (e) {
+      lastErr = e;
+      if (i + 1 < attempts) await new Promise((r) => setTimeout(r, 3000));
+    }
+  }
+  throw new Error('无法连接智子平台（网络波动或平台故障），请稍后重试');
+}
+
 export async function analyzeGame({
   game,                  // extractGame() 结果
   userToken,
@@ -22,7 +36,7 @@ export async function analyzeGame({
   signal = null,
   collector = null,          // 结果数组引用（外部持久化用）
 } = {}) {
-  const { token: socketToken, socketIOURL } = await fetchSocketToken(userToken, buildArgs({ gpuType }));
+  const { token: socketToken, socketIOURL } = await fetchTokenRetry(userToken, gpuType);
   const engine = await new ZhiziEngine({ token: socketToken, socketIOURL }).connect();
   const deadline = maxBudgetYuan ? Date.now() + (maxBudgetYuan / 1.2) * 3600 * 1000 : null; // ¥1.2/小时
   const total = maxMoves ? Math.min(game.moves.length, maxMoves) : game.moves.length;
@@ -167,7 +181,7 @@ export async function recheckMoves({
   signal = null,
   onProgress = null,
 } = {}) {
-  const { token: socketToken, socketIOURL } = await fetchSocketToken(userToken, buildArgs({ gpuType }));
+  const { token: socketToken, socketIOURL } = await fetchTokenRetry(userToken, gpuType);
   const engine = await new ZhiziEngine({ token: socketToken, socketIOURL }).connect();
   const out = [];
   try {
