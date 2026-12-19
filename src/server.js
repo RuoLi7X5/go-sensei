@@ -44,6 +44,8 @@ async function drainQueue() {
   const job = queue.shift();
   if (!job) return;
   running = true;
+  job.status = 'running';
+  job.progress = { done: 0, total: 0, phase: 'connect' };
   let collected = [];
   try {
     const user = sessionUser(job.token);
@@ -59,7 +61,7 @@ async function drainQueue() {
       timeoutMsPerMove: job.timeoutMs,
       maxBudgetYuan: job.maxBudgetYuan,
       gpuType: job.gpuType,
-      onProgress: (p) => { job.progress = p; },
+      onProgress: (p) => { job.progress = { ...p, phase: 'analyze' }; },
       collector: collected,
       signal: job.signal.signal,
     });

@@ -395,8 +395,14 @@ $('btnAnalyze').onclick = async () => {
 async function pollJob(id) {
   const j = await api(`/api/jobs/${id}`);
   if (j.status === 'stopping') { setAnalyzeBtn(true); }
-  const phaseTxt = j.progress.phase === 'recheck' ? '（高精度复查失误手中）' : '（逐手分析中）';
-  $('jobInfo').textContent = `任务状态：${j.status === 'queued' ? '排队中' : j.status === 'done' ? '完成' : j.status === 'stopped' ? '已停止' : j.status === 'error' ? '出错' : '分析中'}${j.progress.phase === 'recheck' ? phaseTxt : '（' + j.progress.done + '/' + j.progress.total + ' 手）'}`
+  const stTxt = {
+    queued: '排队中…',
+    running: j.progress.phase === 'connect' ? '正在连接智子引擎（约 5-10 秒）…'
+      : j.progress.phase === 'recheck' ? '高精度复查失误手中…'
+      : '分析中',
+    done: '完成', stopped: '已停止', stopping: '停止中…', error: '出错',
+  };
+  $('jobInfo').textContent = `任务状态：${stTxt[j.status] || j.status}${j.status === 'running' && j.progress.phase === 'analyze' ? '（' + j.progress.done + '/' + j.progress.total + ' 手）' : j.status === 'running' && j.progress.phase === 'recheck' ? '（' + j.progress.done + '/' + j.progress.total + ' 手）' : ''}`
     + (j.error && j.status !== 'stopped' ? '｜' + j.error : '');
   if (j.status === 'done' || j.status === 'error' || j.status === 'stopped') {
     jobId = null;
