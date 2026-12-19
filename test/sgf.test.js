@@ -21,3 +21,10 @@ test('SGF 手数与坐标', () => {
   assert.equal(g.moves[2].pass, true);
   assert.deepEqual(g.moves[3], { color: 'W', x: 0, y: 8 }); // aa = 左下角
 });
+
+test('贴目解析：中文平台省略小数点写法', () => {
+  assert.equal(extractGame('(;SZ[19]KM[375];B[aa])').komi, 3.75);
+  assert.equal(extractGame('(;SZ[19]KM[75];B[aa])').komi, 7.5);
+  assert.equal(extractGame('(;SZ[19]KM[7.5];B[aa])').komi, 7.5);
+  assert.equal(extractGame('(;SZ[19]KM[6.5];B[aa])').komi, 6.5);
+});

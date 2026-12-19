@@ -49,7 +49,18 @@ export function extractGame(text) {
   const root = roots[0];
   const data = root.data || {};
   const size = num(data.SZ) || 19;
-  const komi = num(data.KM) ?? 0;
+  let komi = num(data.KM) ?? 0;
+  // 中文平台常见写法：KM[75]=7.5目、KM[375]=3.75目（省略小数点）
+  // 无小数点且数值 ≥20 时按 10 的幂还原到 20 以下
+  if (Number.isFinite(komi)) {
+    const raw = String((data.KM || [])[0] ?? '');
+    if (!raw.includes('.')) {
+      const neg = komi < 0;
+      let k = Math.abs(komi);
+      while (k >= 20) k /= 10;
+      komi = neg ? -k : k;
+    }
+  }
   const handicap = num(data.HA) ?? 0;
   const app = (data.AP || []).map((v) => String(v)).join(' ');
   const flip = /foxwq/i.test(app);

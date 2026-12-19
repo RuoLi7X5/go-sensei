@@ -98,7 +98,7 @@ export class ZhiziEngine {
 
   // 连续分析：仅首次发送 kata-analyze；之后每次 play 后 KataGo 复用搜索树继续搜索，
   // 不 stop/start，等效精度显著高于冷启动，速度更快
-  async analyzeLive(mover, { intervalCs = 2, maxVisits = 15, timeoutMs = 4000 } = {}) {
+  async analyzeLive(mover, { intervalCs = 2, maxVisits = 50, timeoutMs = 8000 } = {}) {
     let best = null;
     const candMap = new Map();
     if (!this._streaming) {

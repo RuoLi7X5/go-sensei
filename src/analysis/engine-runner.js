@@ -24,7 +24,7 @@ export async function analyzeGame({
   const deadline = maxBudgetYuan ? Date.now() + (maxBudgetYuan / 0.3) * 3600 * 1000 : null; // 粗略：0.3 元/小时
   try {
     // 只同步初始局面（摆子/让子），实战着法由下方循环逐手重放
-    await engine.syncPosition({ size: game.size, komi: game.komi, moves: [], setupB: game.setupB || [], setupW: game.setupW || [] });
+    await engine.syncPosition({ size: game.size, komi: normalizeKomi(game.komi), moves: [], setupB: game.setupB || [], setupW: game.setupW || [] });
     const results = [];
     const total = game.moves.length;
 
@@ -56,7 +56,7 @@ export async function analyzeGame({
       const afterCands = info.candidates || [];
       const topMoves = afterCands.slice(0, 10).map((c) => ({
         move: c.move, winrate: c.winrate, scoreLead: c.scoreLead, order: c.order,
-        pv: (c.pv || []).slice(0, 6).join(' '),
+        pv: (c.pv || []).slice(0, 6).join(' '), prior: c.prior ?? null, visits: c.visits ?? 0,
       }));
       // 实际落子在「走之前」盘面候选中的排名与复杂度
       const beforeCands = (prevInfo && prevInfo.candidates) || [];
@@ -130,6 +130,11 @@ function numOf(v) {
   return Number.isFinite(n) ? n : null;
 }
 
+// KataGo 要求贴目为整数或半整数：3.75→4.0、7.5 保持不变
+function normalizeKomi(k) {
+  return Math.max(0.5, Math.round((k ?? 7.5) * 2) / 2);
+}
+
 // 失误手高精度复查：重放到失误手前一局面，用高 visits 重算该手损失与最佳手
 export async function recheckMoves({
   game,
@@ -145,7 +150,7 @@ export async function recheckMoves({
   const engine = await new ZhiziEngine({ token: socketToken, socketIOURL }).connect();
   const out = [];
   try {
-    await engine.syncPosition({ size: game.size, komi: game.komi, moves: [], setupB: game.setupB || [], setupW: game.setupW || [] });
+    await engine.syncPosition({ size: game.size, komi: normalizeKomi(game.komi), moves: [], setupB: game.setupB || [], setupW: game.setupW || [] });
     let idx = 0;
     const sorted = [...targetMoves].sort((a, b) => a.no - b.no); // 必须按手数升序重放
     for (const m of sorted) {

@@ -337,7 +337,7 @@ app.post('/api/games/:id/analyze', async (req) => {
   const user = requireUser(req);
   const game = getGame(Number(req.params.id), user.id);
   if (!game) return fail(404, '棋谱不存在');
-  const { maxVisits = 15, maxMoves = null, timeoutMs = 5000, maxBudgetYuan = null, gpuType = '1x', recheck = true } = req.body || {};
+  const { maxVisits = 50, maxMoves = null, timeoutMs = 8000, maxBudgetYuan = null, gpuType = '1x', recheck = true } = req.body || {};
   const auth = req.headers.authorization || '';
   const job = startJob({
     token: auth.startsWith('Bearer ') ? auth.slice(7) : null,
@@ -398,7 +398,7 @@ app.get('/api/games/:id/board.svg', async (req, reply) => {
   let candidates = [];
   const row = getDb().prepare('SELECT top_moves FROM moves WHERE game_id = ? AND move_no = ?').get(game.id, n);
   if (row && row.top_moves) {
-    const tops = safeParse(row.top_moves) || [];
+    const tops = filterCandidates(safeParse(row.top_moves));
     const onlyMove = tops[0] && tops[1] && ((tops[0].winrate ?? 0) - (tops[1].winrate ?? 0)) * 100 >= 80;
     if (!onlyMove) {
       const occupied = new Set(stones.map((s) => `${s.x},${s.y}`));
@@ -474,7 +474,7 @@ app.get('/api/games/:id/moves', async (req) => {
     no: m.move_no, color: m.color, vertex: m.vertex, phase: m.phase,
     pointsLost: m.points_lost, bestVertex: m.best_vertex, playedRank: m.played_rank,
     candCount: m.cand_count, scoreStdev: m.score_stdev,
-    topMoves: m.top_moves ? safeParse(m.top_moves) : null,
+    topMoves: m.top_moves ? filterCandidates(safeParse(m.top_moves)) : null,
     verifiedLoss: m.verified_loss, verifiedBest: m.verified_best,
   }));
 });
@@ -500,6 +500,15 @@ app.get('/api/games/:id/table', async (req) => {
 
 function safeParse(s) {
   try { return JSON.parse(s); } catch { return null; }
+}
+
+// 推荐选点过滤（社区通行做法）：策略先验极低（不合棋理）或探索不足（visits<3）的候选剔除；
+// 保留前三顺位候选兜底（KataGo 排序本身有信息量）
+function filterCandidates(tops) {
+  if (!Array.isArray(tops)) return [];
+  return tops
+    .filter((c, i) => (c.visits ?? 0) >= 3 && ((c.prior == null || c.prior >= 0.005) || i <= 2))
+    .slice(0, 10);
 }
 
 // 六维雷达（0-10；棋谱不足或未做题的维度标「待积累」）
