@@ -9,17 +9,17 @@ import { phaseOf } from './phases.js';
 export class BudgetExceeded extends Error {}
 
 // 获取会话令牌（带重试与友好错误提示：平台/网络故障时不再暴露底层 fetch failed）
-export async function fetchTokenRetry(userToken, gpuType, attempts = 2) {
+export async function fetchTokenRetry(userToken, gpuType, attempts = 6) {
   let lastErr = null;
   for (let i = 0; i < attempts; i++) {
     try {
       return await fetchSocketToken(userToken, buildArgs({ gpuType }));
     } catch (e) {
       lastErr = e;
-      if (i + 1 < attempts) await new Promise((r) => setTimeout(r, 3000));
+      if (i + 1 < attempts) await new Promise((r) => setTimeout(r, 2500));
     }
   }
-  throw new Error('无法连接智子平台（网络波动或平台故障），请稍后重试');
+  throw new Error('智子平台连接拥塞（新连接被频繁重置，App 长连接不受影响），请稍后重试');
 }
 
 export async function analyzeGame({

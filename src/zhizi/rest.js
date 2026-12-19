@@ -6,6 +6,7 @@ async function call(path, { method = 'GET', token, body } = {}) {
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (token) headers.Authorization = `Bearer ${token}`;
   const res = await fetch(ZHIzi_BASE + path, {
+    signal: AbortSignal.timeout(25000),
     method,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
